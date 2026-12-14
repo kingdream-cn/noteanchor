@@ -247,6 +247,7 @@ class MainWindow(QWidget):
         self._todo_view.item_edited.connect(self._on_edit_todo)
         self._todo_view.item_reminder_requested.connect(self._on_configure_reminder)
         self._todo_view.item_deleted.connect(self._on_delete_todo)
+        self._todo_view.items_reordered.connect(self._on_reorder_todos)
         self._todo_view.clear_completed_requested.connect(self._on_clear_completed)
         self._stack.addWidget(self._todo_view)
 
@@ -573,10 +574,18 @@ class MainWindow(QWidget):
         if tab.tab_type != "todo":
             return
         ts = now_iso()
-        tab.items.insert(0, TodoItem(text=text, created_at=ts, updated_at=ts))
+        tab.items.append(TodoItem(text=text, created_at=ts, updated_at=ts))
         tab.updated_at = ts
         self._save()
         self._refresh_all()
+
+    def _on_reorder_todos(self, ordered_ids: list) -> None:
+        tab = self._current_tab()
+        if tab.tab_type != "todo":
+            return
+        if tab.reorder_active_items(ordered_ids):
+            self._save()
+            self._refresh_all()
 
     def _on_toggle_todo(self, item_id: str, completed: bool) -> None:
         tab = self._current_tab()

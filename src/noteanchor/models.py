@@ -213,6 +213,28 @@ class NoteTab:
     def active_items(self) -> List[TodoItem]:
         return [it for it in self.items if it.deleted_at is None]
 
+    def reorder_active_items(self, ordered_ids: List[str]) -> bool:
+        """Reorder active items by the given ID list while preserving deleted tombstones."""
+        active = self.active_items()
+        if not active:
+            return False
+        by_id = {it.id: it for it in active}
+        seen: set[str] = set()
+        reordered_active: List[TodoItem] = []
+        for item_id in ordered_ids:
+            if item_id in by_id and item_id not in seen:
+                reordered_active.append(by_id[item_id])
+                seen.add(item_id)
+        for it in active:
+            if it.id not in seen:
+                reordered_active.append(it)
+        if [it.id for it in reordered_active] == [it.id for it in active]:
+            return False
+        tombstones = [it for it in self.items if it.deleted_at is not None]
+        self.items = reordered_active + tombstones
+        self.updated_at = now_iso()
+        return True
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "id": self.id,

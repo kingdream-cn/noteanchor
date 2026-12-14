@@ -97,6 +97,14 @@ _ICON_TEMPLATES = {
     "check": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
       <polyline points="4 12.5 9.5 18 20 6.5"/>
     </svg>""",
+    "grip": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="{color}">
+      <circle cx="9" cy="6" r="1.6"/>
+      <circle cx="15" cy="6" r="1.6"/>
+      <circle cx="9" cy="12" r="1.6"/>
+      <circle cx="15" cy="12" r="1.6"/>
+      <circle cx="9" cy="18" r="1.6"/>
+      <circle cx="15" cy="18" r="1.6"/>
+    </svg>""",
 }
 
 

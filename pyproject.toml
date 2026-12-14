@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "noteanchor"
-version = "0.1.0"
+version = "0.1.1"
 description = "Lightweight Ubuntu desktop sticky notes & daily task reminders anchored to your desktop."
 readme = "README.md"
 license = { text = "MIT" }

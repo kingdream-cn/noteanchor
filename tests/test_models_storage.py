@@ -104,3 +104,30 @@ def test_export_and_import_backup(tmp_path: Path) -> None:
     assert "导入测试页" in titles
     # Importing must snapshot previous state first
     assert len(list(fresh_storage.backup_dir.glob("data_*.json"))) >= 1
+
+
+def test_reorder_active_items_preserves_order_and_tombstones(tmp_path: Path) -> None:
+    a = TodoItem(text="1.第一项")
+    b = TodoItem(text="2.第二项")
+    c = TodoItem(text="3.第三项")
+    deleted = TodoItem(text="已删除", deleted_at="2026-12-14T10:00:00+08:00")
+    tab = NoteTab(title="今日任务", tab_type="todo", items=[a, b, c, deleted])
+
+    changed = tab.reorder_active_items([c.id, a.id, b.id])
+    assert changed is True
+    assert [it.id for it in tab.active_items()] == [c.id, a.id, b.id]
+    assert len(tab.items) == 4 and tab.items[-1].id == deleted.id
+
+    # Reordering to the exact same sequence is a no-op
+    assert tab.reorder_active_items([c.id, a.id, b.id]) is False
+
+    # Persists cleanly through storage roundtrip
+    storage = StateStorage(data_dir=tmp_path)
+    state = AppState(tabs=[tab])
+    storage.save(state, create_backup=False)
+    loaded = storage.load().state
+    assert [it.text for it in loaded.active_tabs()[0].active_items()] == [
+        "3.第三项",
+        "1.第一项",
+        "2.第二项",
+    ]
