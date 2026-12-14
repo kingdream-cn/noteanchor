@@ -235,6 +235,22 @@ class NoteTab:
         self.updated_at = now_iso()
         return True
 
+    def restore_items(self, item_ids: List[str]) -> int:
+        """Restore soft-deleted todo items by ID. Returns number of restored items."""
+        if not item_ids:
+            return 0
+        target = set(item_ids)
+        restored = 0
+        ts = now_iso()
+        for it in self.items:
+            if it.id in target and it.deleted_at is not None:
+                it.deleted_at = None
+                it.updated_at = ts
+                restored += 1
+        if restored:
+            self.updated_at = ts
+        return restored
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "id": self.id,
@@ -362,6 +378,28 @@ class AppState:
 
     def active_tabs(self) -> List[NoteTab]:
         return [t for t in self.tabs if t.deleted_at is None]
+
+    def reorder_active_tabs(self, ordered_ids: List[str]) -> bool:
+        """Reorder active tabs by ID while preserving deleted tab tombstones."""
+        active = self.active_tabs()
+        if not active:
+            return False
+        by_id = {t.id: t for t in active}
+        seen: set[str] = set()
+        reordered: List[NoteTab] = []
+        for tab_id in ordered_ids:
+            if tab_id in by_id and tab_id not in seen:
+                reordered.append(by_id[tab_id])
+                seen.add(tab_id)
+        for tab in active:
+            if tab.id not in seen:
+                reordered.append(tab)
+        if [t.id for t in reordered] == [t.id for t in active]:
+            return False
+        tombstones = [t for t in self.tabs if t.deleted_at is not None]
+        self.tabs = reordered + tombstones
+        self.updated_at = now_iso()
+        return True
 
     def find_tab(self, tab_id: Optional[str]) -> Optional[NoteTab]:
         if not tab_id:

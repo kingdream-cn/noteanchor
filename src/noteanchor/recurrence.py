@@ -278,3 +278,68 @@ def is_item_overdue(item: TodoItem, now: Optional[datetime] = None) -> bool:
         return target < current
     except ValueError:
         return False
+
+
+@dataclass(frozen=True)
+class TrayStatusSummary:
+    pending_count: int
+    next_trigger_at: Optional[datetime]
+    next_task_text: str
+    tooltip_text: str
+    menu_label: str
+
+
+def build_tray_summary(
+    state: AppState,
+    now: Optional[datetime] = None,
+    *,
+    app_name: str = "NoteAnchor 锚记",
+) -> TrayStatusSummary:
+    """Compute concise tray tooltip and menu status line from current state."""
+    current = _ensure_local(now)
+    today_str = today_local_str(current)
+    pending_count = 0
+    earliest_dt: Optional[datetime] = None
+    earliest_text = ""
+
+    for tab in state.active_tabs():
+        if tab.tab_type != "todo":
+            continue
+        for item in tab.active_items():
+            if not item.completed:
+                pending_count += 1
+            trig = next_trigger_for_item(item, current)
+            if trig is None:
+                continue
+            trig_dt, _, _ = trig
+            if earliest_dt is None or trig_dt < earliest_dt:
+                earliest_dt = trig_dt
+                earliest_text = item.text.strip()
+
+    if pending_count == 0:
+        base = "今日待办已全部完成"
+    else:
+        base = f"剩余 {pending_count} 项待办"
+
+    if earliest_dt is not None:
+        if earliest_dt.strftime("%Y-%m-%d") == today_str:
+            when = earliest_dt.strftime("%H:%M")
+        else:
+            when = earliest_dt.strftime("%m-%d %H:%M")
+        menu_label = f"{base} · 下次提醒 {when}"
+        short_task = (earliest_text[:14] + "…") if len(earliest_text) > 15 else earliest_text
+        if short_task:
+            tooltip = f"{app_name}\n{menu_label}（{short_task}）"
+        else:
+            tooltip = f"{app_name}\n{menu_label}"
+    else:
+        menu_label = base
+        tooltip = f"{app_name}\n{base}"
+
+    return TrayStatusSummary(
+        pending_count=pending_count,
+        next_trigger_at=earliest_dt,
+        next_task_text=earliest_text,
+        tooltip_text=tooltip,
+        menu_label=menu_label,
+    )

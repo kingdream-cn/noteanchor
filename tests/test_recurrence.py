@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from noteanchor.models import AppState, NoteTab, ReminderConfig, TodoItem
 from noteanchor.recurrence import (
     apply_daily_reset,
+    build_tray_summary,
     collect_due_reminders,
     compute_next_wakeup,
     mark_reminder_triggered,
@@ -144,3 +145,34 @@ def test_snooze_schedules_without_altering_daily_rule() -> None:
     assert compute_next_wakeup(state, _local_dt(2026, 12, 14, 10, 11)) == _local_dt(
         2026, 12, 15, 0, 0, 1
     )
+
+
+def test_build_tray_summary_pending_and_all_done() -> None:
+    t1 = TodoItem(
+        text="下午接口评审",
+        reminder=ReminderConfig(enabled=True, repeat="daily", time_hm="15:30"),
+    )
+    t2 = TodoItem(
+        text="晚间提交日报",
+        reminder=ReminderConfig(enabled=True, repeat="daily", time_hm="18:00"),
+    )
+    t3 = TodoItem(text="已完成事项", completed=True)
+    state = AppState(
+        last_reset_date="2026-12-14",
+        tabs=[NoteTab(title="今日任务", tab_type="todo", items=[t1, t2, t3])],
+    )
+
+    summary = build_tray_summary(state, _local_dt(2026, 12, 14, 14, 0))
+    assert summary.pending_count == 2
+    assert summary.next_trigger_at == _local_dt(2026, 12, 14, 15, 30)
+    assert "剩余 2 项待办" in summary.menu_label
+    assert "15:30" in summary.menu_label
+    assert "下午接口评审" in summary.tooltip_text
+
+    # Complete all pending items -> summary reports all done
+    t1.completed = True
+    t2.completed = True
+    done_summary = build_tray_summary(state, _local_dt(2026, 12, 14, 14, 0))
+    assert done_summary.pending_count == 0
+    assert done_summary.next_trigger_at is None
+    assert "今日待办已全部完成" in done_summary.menu_label

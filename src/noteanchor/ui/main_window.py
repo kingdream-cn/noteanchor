@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from PyQt5.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QKeySequence
@@ -18,6 +18,7 @@ from PyQt5.QtWidgets import (
     QLineEdit,
     QMenu,
     QMessageBox,
+    QPushButton,
     QShortcut,
     QSlider,
     QStackedWidget,
@@ -34,6 +35,7 @@ from noteanchor.models import AppState, NoteTab, TodoItem, now_iso
 from noteanchor.storage import StateStorage
 from noteanchor.ui.note_view import NoteView
 from noteanchor.ui.reminder_dialog import ReminderDialog
+from noteanchor.ui.search_view import SearchView
 from noteanchor.ui.tab_rail import TabRail
 from noteanchor.ui.theme import PALETTE_ORDER, PALETTES, build_card_stylesheet, get_palette
 from noteanchor.ui.todo_view import TodoView
@@ -126,6 +128,16 @@ class MainWindow(QWidget):
         self._geo_timer.setInterval(400)
         self._geo_timer.timeout.connect(self._persist_geometry)
 
+        # 5-second undo deletion state
+        self._pending_undo_tab_id: Optional[str] = None
+        self._pending_undo_item_ids: List[str] = []
+        self._undo_timer = QTimer(self)
+        self._undo_timer.setSingleShot(True)
+        self._undo_timer.setInterval(5000)
+        self._undo_timer.timeout.connect(self._hide_undo_bar)
+
+        self._search_open = False
+
         self.setWindowTitle(APP_DISPLAY_NAME)
         self.setWindowIcon(app_icon(64))
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
@@ -163,6 +175,7 @@ class MainWindow(QWidget):
         self._tab_rail.rename_tab_requested.connect(self._on_rename_tab_dialog)
         self._tab_rail.change_color_requested.connect(self._on_change_tab_color)
         self._tab_rail.move_tab_requested.connect(self._on_move_tab)
+        self._tab_rail.tabs_reordered.connect(self._on_reorder_tabs)
         self._tab_rail.delete_tab_requested.connect(self._on_delete_tab)
         outer.addWidget(self._tab_rail, 0)
 
@@ -197,6 +210,10 @@ class MainWindow(QWidget):
         self._header.installEventFilter(self)
         self._title_label.installEventFilter(self)
         self._title_edit.installEventFilter(self)
+
+        self._search_btn = self._make_header_btn("快速搜索 / 查看提醒汇总 (Ctrl+F)")
+        self._search_btn.clicked.connect(self.toggle_search)
+        h_layout.addWidget(self._search_btn)
 
         self._mode_btn = self._make_header_btn()
         self._mode_btn.clicked.connect(self._on_cycle_window_mode)
@@ -255,7 +272,43 @@ class MainWindow(QWidget):
         self._note_view.content_changed.connect(self._on_note_content_changed)
         self._stack.addWidget(self._note_view)
 
+        self._search_view = SearchView(self._stack)
+        self._search_view.hit_selected.connect(self._on_search_hit_selected)
+        self._search_view.closed.connect(self.close_search)
+        self._stack.addWidget(self._search_view)
+
         card_layout.addWidget(self._stack, 1)
+
+        # 5-second undo deletion toast bar
+        self._undo_bar = QFrame(self._card)
+        self._undo_bar.setObjectName("undoBar")
+        u_layout = QHBoxLayout(self._undo_bar)
+        u_layout.setContentsMargins(10, 6, 6, 6)
+        u_layout.setSpacing(6)
+
+        self._undo_label = QLabel("", self._undo_bar)
+        self._undo_label.setObjectName("undoText")
+        self._undo_label.setWordWrap(False)
+        u_layout.addWidget(self._undo_label, 1)
+
+        self._undo_btn = QPushButton("撤销", self._undo_bar)
+        self._undo_btn.setObjectName("undoActionBtn")
+        self._undo_btn.setCursor(Qt.PointingHandCursor)
+        self._undo_btn.clicked.connect(self._on_undo_delete)
+        u_layout.addWidget(self._undo_btn, 0)
+
+        self._undo_close_btn = QToolButton(self._undo_bar)
+        self._undo_close_btn.setObjectName("undoCloseBtn")
+        self._undo_close_btn.setFixedSize(20, 20)
+        self._undo_close_btn.setCursor(Qt.PointingHandCursor)
+        self._undo_close_btn.setIcon(svg_icon("close", "#CBD5E1", 12))
+        self._undo_close_btn.setIconSize(QSize(12, 12))
+        self._undo_close_btn.clicked.connect(self._hide_undo_bar)
+        u_layout.addWidget(self._undo_close_btn, 0)
+
+        self._undo_bar.hide()
+        card_layout.addWidget(self._undo_bar, 0)
+
         outer.addWidget(self._card, 1)
 
     def _make_header_btn(self, tooltip: str = "") -> QToolButton:
@@ -270,6 +323,14 @@ class MainWindow(QWidget):
     def _setup_shortcuts(self) -> None:
         QShortcut(QKeySequence("Ctrl+H"), self, activated=self.hide)
         QShortcut(QKeySequence("Ctrl+N"), self, activated=self.focus_quick_entry)
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=self.open_search)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key_Escape and self._search_open:
+            self.close_search()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     # ------------------------------------------------------------------
     # State helpers & rendering
@@ -300,6 +361,14 @@ class MainWindow(QWidget):
         # Header icons tinted cleanly for current light/dark palette
         icon_color = palette.muted if not palette.is_dark else "#B6C2D9"
         active_color = palette.accent
+
+        self._search_btn.setIcon(
+            svg_icon("search", active_color if self._search_open else icon_color, 15)
+        )
+        self._search_btn.setIconSize(QSize(15, 15))
+        self._search_btn.setProperty("active", self._search_open)
+        self._search_btn.style().unpolish(self._search_btn)
+        self._search_btn.style().polish(self._search_btn)
 
         mode = self._window_mgr.effective_mode(self._state.settings.window_mode)
         if not self._window_mgr.supports_desktop_anchor:
@@ -343,7 +412,10 @@ class MainWindow(QWidget):
         self._notice_close_btn.setIcon(svg_icon("close", icon_color, 12))
         self._notice_close_btn.setIconSize(QSize(12, 12))
 
-        if tab.tab_type == "todo":
+        if self._search_open:
+            self._search_view.update_state(self._state, palette)
+            self._stack.setCurrentWidget(self._search_view)
+        elif tab.tab_type == "todo":
             self._todo_view.render_tab(tab, palette)
             self._stack.setCurrentWidget(self._todo_view)
         else:
@@ -456,9 +528,57 @@ class MainWindow(QWidget):
         self._note_view.flush_pending()
         if self._state.find_tab(tab_id) is None:
             return
+        self._search_open = False
         self._state.settings.active_tab_id = tab_id
         self._save()
         self._refresh_all()
+
+    def _on_reorder_tabs(self, ordered_ids: list) -> None:
+        if self._state.reorder_active_tabs(ordered_ids):
+            self._save()
+            self._refresh_all()
+
+    def open_search(self, filter_mode: str = "all", *, bring_to_front: bool = False) -> None:
+        self._note_view.flush_pending()
+        if bring_to_front or not self.isVisible():
+            self.show_and_focus()
+        self._search_open = True
+        palette = get_palette(self._current_tab().color)
+        self._search_view.open_with(
+            self._state,
+            palette,
+            filter_mode=filter_mode,
+            clear_query=False,
+        )
+        self._refresh_all()
+
+    def toggle_search(self) -> None:
+        if self._search_open:
+            self.close_search()
+        else:
+            self.open_search("all")
+
+    def close_search(self) -> None:
+        if not self._search_open:
+            return
+        self._search_open = False
+        self._refresh_all()
+
+    def _on_escape_pressed(self) -> None:
+        if self._search_open:
+            self.close_search()
+
+    def _on_search_hit_selected(self, tab_id: str, _item_id: str) -> None:
+        self._search_open = False
+        if self._state.find_tab(tab_id) is not None:
+            self._state.settings.active_tab_id = tab_id
+            self._save()
+        self._refresh_all()
+        tab = self._current_tab()
+        if tab.tab_type == "todo":
+            self._todo_view.focus_input()
+        else:
+            self._note_view.focus_editor()
 
     def _on_add_tab(self, tab_type: str) -> None:
         self._note_view.flush_pending()
@@ -633,24 +753,56 @@ class MainWindow(QWidget):
         item = self._state.find_item(tab.id, item_id)
         if not item:
             return
+        deleted_text = item.text.strip()
         ts = now_iso()
         item.deleted_at = ts
         item.updated_at = ts
         tab.updated_at = ts
         self._save()
         self._refresh_all()
+        short = (deleted_text[:12] + "…") if len(deleted_text) > 13 else deleted_text
+        label = f"已删除「{short}」" if short else "已删除 1 条任务"
+        self._show_undo_bar(tab.id, [item.id], label)
 
     def _on_clear_completed(self) -> None:
         tab = self._current_tab()
         ts = now_iso()
-        changed = False
+        deleted_ids: List[str] = []
         for item in tab.active_items():
             if item.completed and not item.reminder.is_recurring():
                 item.deleted_at = ts
                 item.updated_at = ts
-                changed = True
-        if changed:
+                deleted_ids.append(item.id)
+        if deleted_ids:
             tab.updated_at = ts
+            self._save()
+            self._refresh_all()
+            self._show_undo_bar(tab.id, deleted_ids, f"已清理 {len(deleted_ids)} 项已完成任务")
+
+    def _show_undo_bar(self, tab_id: str, item_ids: List[str], message: str) -> None:
+        self._pending_undo_tab_id = tab_id
+        self._pending_undo_item_ids = list(item_ids)
+        self._undo_label.setText(message)
+        self._undo_bar.show()
+        self._undo_timer.start(5000)
+
+    def _hide_undo_bar(self) -> None:
+        self._undo_timer.stop()
+        self._pending_undo_tab_id = None
+        self._pending_undo_item_ids = []
+        self._undo_bar.hide()
+
+    def _on_undo_delete(self) -> None:
+        tab_id = self._pending_undo_tab_id
+        item_ids = list(self._pending_undo_item_ids)
+        self._hide_undo_bar()
+        if not tab_id or not item_ids:
+            return
+        tab = self._state.find_tab(tab_id)
+        if tab is None:
+            return
+        if tab.restore_items(item_ids) > 0:
+            self._state.settings.active_tab_id = tab.id
             self._save()
             self._refresh_all()
 

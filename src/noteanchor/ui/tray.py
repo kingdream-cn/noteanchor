@@ -1,4 +1,4 @@
-"""Ubuntu top-bar system tray icon and context menu."""
+"""Ubuntu top-bar system tray icon with live task summary tooltip and context menu."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from noteanchor.icons import app_icon
 class TrayController(QObject):
     toggle_requested = pyqtSignal()
     quick_todo_requested = pyqtSignal()
+    search_requested = pyqtSignal()
     mode_selected = pyqtSignal(str)  # "desktop", "pinned", "normal"
     autostart_toggled = pyqtSignal(bool)
     sound_toggled = pyqtSignal(bool)
@@ -33,11 +34,21 @@ class TrayController(QObject):
         self._tray.activated.connect(self._on_activated)
 
         menu = QMenu()
+
+        # Live status summary header (also reflected in tray hover tooltip)
+        self._act_status = QAction(f"{APP_DISPLAY_NAME} · 就绪", menu)
+        self._act_status.setEnabled(False)
+        menu.addAction(self._act_status)
+        menu.addSeparator()
+
         self._act_toggle = menu.addAction("显示 / 隐藏便签")
         self._act_toggle.triggered.connect(self.toggle_requested.emit)
 
         act_quick = menu.addAction("快速记录待办...")
         act_quick.triggered.connect(self.quick_todo_requested.emit)
+
+        act_search = menu.addAction("搜索便签与提醒 (Ctrl+F)")
+        act_search.triggered.connect(self.search_requested.emit)
 
         menu.addSeparator()
 
@@ -100,6 +111,10 @@ class TrayController(QObject):
     def show_message(self, title: str, body: str) -> None:
         if self._tray.isVisible():
             self._tray.showMessage(title, body, app_icon(48), 6000)
+
+    def update_summary(self, tooltip_text: str, menu_label: str) -> None:
+        self._tray.setToolTip(tooltip_text)
+        self._act_status.setText(f"● {menu_label}")
 
     def sync_state(
         self,

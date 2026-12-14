@@ -105,6 +105,14 @@ _ICON_TEMPLATES = {
       <circle cx="9" cy="18" r="1.6"/>
       <circle cx="15" cy="18" r="1.6"/>
     </svg>""",
+    "search": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="11" cy="11" r="7"/>
+      <line x1="20" y1="20" x2="16.2" y2="16.2"/>
+    </svg>""",
+    "undo": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="9 14 4 9 9 4"/>
+      <path d="M20 20v-7a4 4 0 0 0-4-4H4"/>
+    </svg>""",
 }
 
 

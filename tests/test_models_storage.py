@@ -131,3 +131,23 @@ def test_reorder_active_items_preserves_order_and_tombstones(tmp_path: Path) -> 
         "1.第一项",
         "2.第二项",
     ]
+
+
+def test_restore_deleted_items_and_reorder_tabs() -> None:
+    a = TodoItem(text="任务A")
+    b = TodoItem(text="任务B", deleted_at="2026-12-14T13:00:00+08:00")
+    t1 = NoteTab(title="页1", tab_type="todo", items=[a, b])
+    t2 = NoteTab(title="页2", tab_type="note")
+    t3 = NoteTab(title="页3", tab_type="todo")
+    t_del = NoteTab(title="已删页", tab_type="note", deleted_at="2026-12-14T12:00:00+08:00")
+
+    assert len(t1.active_items()) == 1
+    restored = t1.restore_items([b.id])
+    assert restored == 1
+    assert [it.id for it in t1.active_items()] == [a.id, b.id]
+
+    state = AppState(tabs=[t1, t2, t3, t_del])
+    assert state.reorder_active_tabs([t3.id, t1.id, t2.id]) is True
+    assert [t.id for t in state.active_tabs()] == [t3.id, t1.id, t2.id]
+    assert state.tabs[-1].id == t_del.id
+    assert state.reorder_active_tabs([t3.id, t1.id, t2.id]) is False

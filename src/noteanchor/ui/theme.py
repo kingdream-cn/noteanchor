@@ -339,6 +339,75 @@ def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
     QPushButton#clearCompletedBtn:hover {{
         background-color: {p.hover_bg};
     }}
+    QFrame#undoBar {{
+        background-color: {"#2F3747" if p.is_dark else "#1E293B"};
+        border-radius: 8px;
+        margin: 0px 10px 8px 10px;
+    }}
+    QLabel#undoText {{
+        color: #F8FAFC;
+        font-size: {small_font}px;
+        background: transparent;
+    }}
+    QPushButton#undoActionBtn {{
+        background-color: {p.accent};
+        color: #FFFFFF;
+        border: none;
+        border-radius: 6px;
+        padding: 3px 10px;
+        font-size: {small_font}px;
+        font-weight: 600;
+    }}
+    QPushButton#undoActionBtn:hover {{
+        background-color: {p.tab_bg};
+    }}
+    QToolButton#undoCloseBtn {{
+        background: transparent;
+        border: none;
+        border-radius: 4px;
+        padding: 2px;
+    }}
+    QToolButton#undoCloseBtn:hover {{
+        background-color: rgba(255, 255, 255, 0.14);
+    }}
+    QPushButton.filterChip {{
+        background-color: {p.input_bg};
+        color: {p.muted};
+        border: 1px solid {p.border};
+        border-radius: 11px;
+        padding: 3px 10px;
+        font-size: {small_font}px;
+    }}
+    QPushButton.filterChip:hover {{
+        border-color: {p.accent};
+        color: {p.text};
+    }}
+    QPushButton.filterChip:checked {{
+        background-color: {p.accent};
+        border-color: {p.accent};
+        color: #FFFFFF;
+        font-weight: 600;
+    }}
+    QFrame.searchHitRow {{
+        background-color: {p.input_bg};
+        border: 1px solid {p.border};
+        border-radius: 8px;
+    }}
+    QFrame.searchHitRow:hover {{
+        border-color: {p.accent};
+        background-color: {p.hover_bg};
+    }}
+    QLabel.searchMeta {{
+        color: {p.muted};
+        font-size: {small_font}px;
+        background: transparent;
+    }}
+    QLabel.searchMetaOverdue {{
+        color: {p.danger};
+        font-size: {small_font}px;
+        font-weight: 600;
+        background: transparent;
+    }}
     QScrollBar:vertical {{
         background: transparent;
         width: 6px;

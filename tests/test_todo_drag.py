@@ -82,3 +82,116 @@ def test_pointer_drag_reorders_pending_items() -> None:
 
     assert emitted == [[c.id, a.id, b.id]]
     view.close()
+
+
+def test_tab_rail_pointer_drag_and_wheel_switch() -> None:
+    from noteanchor.ui.tab_rail import TabRail
+
+    app = QApplication.instance() or QApplication([])
+    t1 = NoteTab(title="标签1", tab_type="todo", color="sky")
+    t2 = NoteTab(title="标签2", tab_type="note", color="lavender")
+    t3 = NoteTab(title="标签3", tab_type="todo", color="butter")
+
+    rail = TabRail()
+    rail.resize(36, 300)
+    rail.set_tabs([t1, t2, t3], t1.id)
+    rail.show()
+    app.processEvents()
+
+    # Wheel down switches from t1 -> t2
+    selected: list[str] = []
+    rail.tab_selected.connect(selected.append)
+    assert rail._switch_by_wheel(-120) is True
+    assert selected == [t2.id]
+
+    # Pointer drag t3 up above t1
+    reordered: list[list[str]] = []
+    rail.tabs_reordered.connect(reordered.append)
+
+    buttons = rail._container._tab_buttons()
+    assert [b.tab_id for b in buttons] == [t1.id, t2.id, t3.id]
+    btn3, btn1 = buttons[2], buttons[0]
+
+    start_local = QPoint(10, 10)
+    start_global = btn3.mapToGlobal(start_local)
+    mid_global = start_global - QPoint(0, 20)
+    end_global = btn1.mapToGlobal(QPoint(10, 2))
+
+    app.sendEvent(
+        btn3,
+        QMouseEvent(
+            QEvent.MouseButtonPress,
+            start_local,
+            start_global,
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        ),
+    )
+    app.sendEvent(
+        btn3,
+        QMouseEvent(
+            QEvent.MouseMove,
+            btn3.mapFromGlobal(mid_global),
+            mid_global,
+            Qt.NoButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        ),
+    )
+    assert rail._container._dragging_btn is btn3
+
+    rail._container.mouseMoveEvent(
+        QMouseEvent(
+            QEvent.MouseMove,
+            rail._container.mapFromGlobal(end_global),
+            end_global,
+            Qt.NoButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        )
+    )
+    rail._container.mouseReleaseEvent(
+        QMouseEvent(
+            QEvent.MouseButtonRelease,
+            rail._container.mapFromGlobal(end_global),
+            end_global,
+            Qt.LeftButton,
+            Qt.NoButton,
+            Qt.NoModifier,
+        )
+    )
+    app.processEvents()
+
+    assert reordered == [[t3.id, t1.id, t2.id]]
+    rail.close()
+
+
+def test_undo_toast_bar_restores_deleted_todo(tmp_path) -> None:
+    from noteanchor.models import create_default_state
+    from noteanchor.storage import StateStorage
+    from noteanchor.ui.main_window import MainWindow
+    from noteanchor.window_manager import WindowLayerManager, detect_session
+
+    app = QApplication.instance() or QApplication([])
+    storage = StateStorage(data_dir=tmp_path)
+    state = create_default_state()
+    storage.save(state, create_backup=False)
+    mgr = WindowLayerManager(session=detect_session({"XDG_SESSION_TYPE": "wayland"}))
+
+    win = MainWindow(storage=storage, state=state, window_mgr=mgr)
+    tab = state.active_tabs()[0]
+    initial_ids = [it.id for it in tab.active_items()]
+    target_id = initial_ids[0]
+
+    # Delete first item -> undo bar becomes visible
+    win._on_delete_todo(target_id)
+    assert target_id not in [it.id for it in tab.active_items()]
+    assert not win._undo_bar.isHidden()
+
+    # Click Undo -> item restored!
+    win._on_undo_delete()
+    assert target_id in [it.id for it in tab.active_items()]
+    assert win._undo_bar.isHidden()
+    win.prepare_quit()
+    win.close()

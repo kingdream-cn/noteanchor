@@ -16,7 +16,7 @@ from noteanchor import APP_DISPLAY_NAME, APP_ID, __version__
 from noteanchor.autostart import is_autostart_enabled
 from noteanchor.icons import app_icon
 from noteanchor.models import now_iso
-from noteanchor.recurrence import schedule_snooze
+from noteanchor.recurrence import build_tray_summary, schedule_snooze
 from noteanchor.scheduler import ReminderScheduler
 from noteanchor.single_instance import SingleInstanceGuard
 from noteanchor.storage import StateStorage
@@ -109,6 +109,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             autostart_enabled=is_autostart_enabled(),
             sound_enabled=window.state.settings.sound_enabled,
         )
+        summary = build_tray_summary(window.state, app_name=APP_DISPLAY_NAME)
+        tray.update_summary(summary.tooltip_text, summary.menu_label)
 
     def _complete_from_alert(tab_id: str, item_id: str) -> None:
         item = window.state.find_item(tab_id, item_id)
@@ -121,6 +123,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         item.updated_at = ts
         storage.save(window.state)
         window.refresh_external_update()
+        _sync_tray()
         scheduler.reschedule()
 
     def _snooze_from_alert(tab_id: str, item_id: str, minutes: int) -> None:
@@ -130,6 +133,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         schedule_snooze(item, minutes=minutes)
         storage.save(window.state)
         window.refresh_external_update()
+        _sync_tray()
         scheduler.reschedule()
 
     alert_mgr = StrongAlertManager(
@@ -142,8 +146,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         save_state=lambda: storage.save(window.state),
         notify_fallback=tray.show_message,
     )
-    scheduler.daily_reset_performed.connect(lambda _ids: window.refresh_external_update())
-    scheduler.reminder_fired.connect(lambda _t, _i: window.refresh_external_update())
+
+    def _on_scheduler_refresh(*_args) -> None:
+        window.refresh_external_update()
+        _sync_tray()
+
+    scheduler.daily_reset_performed.connect(_on_scheduler_refresh)
+    scheduler.reminder_fired.connect(_on_scheduler_refresh)
     scheduler.strong_reminder_requested.connect(alert_mgr.show_alert)
 
     def _on_state_mutated() -> None:
@@ -165,6 +174,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # Wire tray actions
     tray.toggle_requested.connect(window.toggle_visibility)
     tray.quick_todo_requested.connect(window.focus_quick_entry)
+    tray.search_requested.connect(lambda: window.open_search("all", bring_to_front=True))
     tray.mode_selected.connect(lambda mode: window.apply_window_mode(mode))
     tray.autostart_toggled.connect(window.set_autostart)
     tray.sound_toggled.connect(window.set_sound_enabled)
