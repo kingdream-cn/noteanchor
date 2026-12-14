@@ -28,10 +28,11 @@ src/noteanchor/
     ├── theme.py        # 6 macaron light palettes + 1 dark eye-care palette + QSS generator
     ├── main_window.py  # Frameless card window, toolbar, drag/resize, undo toast, lazy SummaryDialog
     ├── tab_rail.py     # Left colored tabs with pure in-widget pointer drag & wheel switching
-    ├── todo_view.py    # Todo checklist with pure in-widget pointer drag & inline edit
+    ├── todo_view.py    # Todo checklist with Today/Tomorrow section, inline progress bar, pointer drag & inline edit
     ├── note_view.py    # Plain text editor with 300ms debounced autosave
     ├── search_view.py  # Ctrl+F cross-tab search & all-reminders view
     ├── summary_dialog.py # Lazy-loaded, WA_DeleteOnClose daily/weekly draft dialog (400ms debounced save)
+    ├── progress_dialog.py # Lazy-loaded modal for configuring percent/steps long-term progress
     ├── reminder_dialog.py # Reminder rule configuration dialog
     ├── strong_alert.py # Center-screen floating strong reminder modal (Complete / Snooze 10m / Dismiss)
     └── tray.py         # Ubuntu top-bar system tray icon + live summary header & menu

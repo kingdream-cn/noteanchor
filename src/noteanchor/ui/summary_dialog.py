@@ -430,10 +430,14 @@ class SummaryDialog(QDialog):
                     self._editor.setPlainText(draft.text)
                     self._unsynced_records = []
                     self._sync_banner.hide()
-                    self._status_label.setText(
-                        f"已完成 {draft.completed_count} 项"
-                        + (f" · 待续 {draft.pending_count} 项" if draft.pending_count else "")
-                    )
+                    status_parts = [f"完成 {draft.completed_count}"]
+                    if draft.in_progress_count:
+                        status_parts.append(f"推进 {draft.in_progress_count}")
+                    if draft.tomorrow_count:
+                        status_parts.append(f"明日 {draft.tomorrow_count}")
+                    elif draft.pending_count:
+                        status_parts.append(f"待续 {draft.pending_count}")
+                    self._status_label.setText(" · ".join(status_parts))
             finally:
                 self._loading = False
         else:

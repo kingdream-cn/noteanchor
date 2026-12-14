@@ -11,6 +11,7 @@ from noteanchor import SCHEMA_VERSION
 
 VALID_TAB_TYPES = ("todo", "note")
 VALID_REPEATS = ("once", "daily", "workdays", "weekly")
+VALID_PROGRESS_MODES = ("percent", "steps")
 VALID_WINDOW_MODES = ("desktop", "pinned", "normal")
 VALID_COLORS = (
     "sky",
@@ -150,27 +151,126 @@ class ReminderConfig:
 
 
 @dataclass
+class ProgressConfig:
+    enabled: bool = False
+    mode: str = "percent"  # "percent" (0..100) or "steps" (current / target)
+    current: int = 0
+    target: int = 100
+    unit: str = ""
+    last_updated_date: Optional[str] = None
+
+    def normalized_target(self) -> int:
+        if self.mode == "percent":
+            return 100
+        return max(1, min(9999, int(self.target)))
+
+    def normalized_current(self) -> int:
+        t = self.normalized_target()
+        return max(0, min(t, int(self.current)))
+
+    def percent(self) -> int:
+        if not self.enabled:
+            return 0
+        t = self.normalized_target()
+        c = self.normalized_current()
+        if c <= 0:
+            return 0
+        if c >= t:
+            return 100
+        return max(1, min(99, int(round(c * 100 / t))))
+
+    def is_complete(self) -> bool:
+        return self.enabled and self.normalized_current() >= self.normalized_target()
+
+    def compact_label(self) -> str:
+        if not self.enabled:
+            return ""
+        c = self.normalized_current()
+        t = self.normalized_target()
+        if self.mode == "steps":
+            unit = self.unit.strip()
+            return f"{c}/{t}{unit}"
+        return f"{self.percent()}%"
+
+    def summary_label(self) -> str:
+        if not self.enabled:
+            return ""
+        if self.mode == "steps":
+            unit = self.unit.strip()
+            return f"{self.normalized_current()}/{self.normalized_target()}{unit} · {self.percent()}%"
+        return f"{self.percent()}%"
+
+    def step_delta(self) -> int:
+        return 10 if self.mode == "percent" else 1
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "enabled": bool(self.enabled),
+            "mode": self.mode,
+            "current": self.normalized_current(),
+            "target": self.normalized_target(),
+            "unit": self.unit.strip(),
+            "last_updated_date": self.last_updated_date,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> "ProgressConfig":
+        if raw is None:
+            return cls()
+        if not isinstance(raw, dict):
+            raise ValueError("ProgressConfig must be a dict")
+        mode = raw.get("mode", "percent")
+        if mode not in VALID_PROGRESS_MODES:
+            mode = "percent"
+        target = 100 if mode == "percent" else max(1, min(9999, int(raw.get("target", 5))))
+        current = max(0, min(target, int(raw.get("current", 0))))
+        unit = raw.get("unit", "")
+        if not isinstance(unit, str):
+            unit = ""
+        last_date = _validate_ymd(raw.get("last_updated_date"))
+        return cls(
+            enabled=bool(raw.get("enabled", False)),
+            mode=mode,
+            current=current,
+            target=target,
+            unit=unit.strip()[:8],
+            last_updated_date=last_date,
+        )
+
+
+@dataclass
 class TodoItem:
     id: str = field(default_factory=new_id)
     text: str = ""
     completed: bool = False
     completed_at: Optional[str] = None
+    scheduled_date: Optional[str] = None  # YYYY-MM-DD for future/tomorrow planned tasks
     reminder: ReminderConfig = field(default_factory=ReminderConfig)
+    progress: ProgressConfig = field(default_factory=ProgressConfig)
     created_at: str = field(default_factory=now_iso)
     updated_at: str = field(default_factory=now_iso)
     deleted_at: Optional[str] = None
 
+    def is_scheduled_future(self, today_ymd: Optional[str] = None) -> bool:
+        if not self.scheduled_date:
+            return False
+        ref = today_ymd or today_local_str()
+        return self.scheduled_date > ref
+
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        data: Dict[str, Any] = {
             "id": self.id,
             "text": self.text,
             "completed": bool(self.completed),
             "completed_at": self.completed_at,
+            "scheduled_date": self.scheduled_date,
             "reminder": self.reminder.to_dict(),
+            "progress": self.progress.to_dict(),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "deleted_at": self.deleted_at,
         }
+        return data
 
     @classmethod
     def from_dict(cls, raw: Any) -> "TodoItem":
@@ -186,12 +286,15 @@ class TodoItem:
         updated_at = raw.get("updated_at") or created_at
         if not isinstance(created_at, str) or not isinstance(updated_at, str):
             raise ValueError("TodoItem timestamps must be strings")
+        scheduled_date = _validate_ymd(raw.get("scheduled_date"))
         return cls(
             id=item_id,
             text=text,
             completed=bool(raw.get("completed", False)),
             completed_at=raw.get("completed_at") if isinstance(raw.get("completed_at"), str) else None,
+            scheduled_date=scheduled_date,
             reminder=ReminderConfig.from_dict(raw.get("reminder")),
+            progress=ProgressConfig.from_dict(raw.get("progress")),
             created_at=created_at,
             updated_at=updated_at,
             deleted_at=raw.get("deleted_at") if isinstance(raw.get("deleted_at"), str) else None,
@@ -408,9 +511,73 @@ class DailyCompletionRecord:
 
 
 @dataclass
+class DailyProgressRecord:
+    item_id: str
+    tab_id: str
+    tab_title: str
+    text: str
+    mode: str = "percent"
+    current: int = 0
+    target: int = 100
+    unit: str = ""
+    percent: int = 0
+    updated_at: str = field(default_factory=now_iso)
+
+    def summary_label(self) -> str:
+        if self.mode == "steps":
+            unit = self.unit.strip()
+            return f"{self.current}/{self.target}{unit} · {self.percent}%"
+        return f"{self.percent}%"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "item_id": self.item_id,
+            "tab_id": self.tab_id,
+            "tab_title": self.tab_title,
+            "text": self.text,
+            "mode": self.mode,
+            "current": int(self.current),
+            "target": int(self.target),
+            "unit": self.unit,
+            "percent": int(self.percent),
+            "updated_at": self.updated_at,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> "DailyProgressRecord":
+        if not isinstance(raw, dict):
+            raise ValueError("DailyProgressRecord must be a dict")
+        item_id = raw.get("item_id")
+        if not isinstance(item_id, str) or not item_id.strip():
+            raise ValueError("DailyProgressRecord.item_id must be a non-empty string")
+        text = raw.get("text")
+        if not isinstance(text, str):
+            raise ValueError("DailyProgressRecord.text must be a string")
+        mode = raw.get("mode", "percent")
+        if mode not in VALID_PROGRESS_MODES:
+            mode = "percent"
+        target = 100 if mode == "percent" else max(1, min(9999, int(raw.get("target", 5))))
+        current = max(0, min(target, int(raw.get("current", 0))))
+        percent = max(0, min(100, int(raw.get("percent", round(current * 100 / target)))))
+        return cls(
+            item_id=item_id,
+            tab_id=raw.get("tab_id") if isinstance(raw.get("tab_id"), str) else "",
+            tab_title=raw.get("tab_title") if isinstance(raw.get("tab_title"), str) else "",
+            text=text,
+            mode=mode,
+            current=current,
+            target=target,
+            unit=raw.get("unit") if isinstance(raw.get("unit"), str) else "",
+            percent=percent,
+            updated_at=raw.get("updated_at") if isinstance(raw.get("updated_at"), str) else now_iso(),
+        )
+
+
+@dataclass
 class DailyLog:
     date_ymd: str
     completed: List[DailyCompletionRecord] = field(default_factory=list)
+    progress_updates: List[DailyProgressRecord] = field(default_factory=list)
     custom_draft: Optional[str] = None
     draft_synced_item_ids: List[str] = field(default_factory=list)
     updated_at: str = field(default_factory=now_iso)
@@ -419,6 +586,7 @@ class DailyLog:
         return {
             "date_ymd": self.date_ymd,
             "completed": [rec.to_dict() for rec in self.completed],
+            "progress_updates": [rec.to_dict() for rec in self.progress_updates],
             "custom_draft": self.custom_draft,
             "draft_synced_item_ids": list(self.draft_synced_item_ids),
             "updated_at": self.updated_at,
@@ -433,6 +601,12 @@ class DailyLog:
         if not isinstance(raw_completed, list):
             raise ValueError("DailyLog.completed must be a list")
         completed = [DailyCompletionRecord.from_dict(x) for x in raw_completed]
+        raw_progress = raw.get("progress_updates", [])
+        if raw_progress is None:
+            raw_progress = []
+        if not isinstance(raw_progress, list):
+            raise ValueError("DailyLog.progress_updates must be a list")
+        progress_updates = [DailyProgressRecord.from_dict(x) for x in raw_progress]
         custom_draft = raw.get("custom_draft")
         if custom_draft is not None and not isinstance(custom_draft, str):
             raise ValueError("DailyLog.custom_draft must be string or None")
@@ -443,6 +617,7 @@ class DailyLog:
         return cls(
             date_ymd=date_ymd,
             completed=completed,
+            progress_updates=progress_updates,
             custom_draft=custom_draft,
             draft_synced_item_ids=list(raw_synced),
             updated_at=updated_at,
@@ -555,6 +730,45 @@ class AppState:
         if len(log.completed) != before:
             log.updated_at = now_iso(now)
 
+    def record_progress_update(
+        self, tab: NoteTab, item: TodoItem, now: Optional[datetime] = None
+    ) -> None:
+        """Record a long-term task progress change in today's daily log."""
+        if not item.progress.enabled:
+            return
+        date_ymd = today_local_str(now)
+        ts = now_iso(now)
+        item.progress.last_updated_date = date_ymd
+        log = self.ensure_daily_log(date_ymd, now)
+        for rec in log.progress_updates:
+            if rec.item_id == item.id:
+                rec.tab_id = tab.id
+                rec.tab_title = tab.title
+                rec.text = item.text
+                rec.mode = item.progress.mode
+                rec.current = item.progress.normalized_current()
+                rec.target = item.progress.normalized_target()
+                rec.unit = item.progress.unit.strip()
+                rec.percent = item.progress.percent()
+                rec.updated_at = ts
+                log.updated_at = ts
+                return
+        log.progress_updates.append(
+            DailyProgressRecord(
+                item_id=item.id,
+                tab_id=tab.id,
+                tab_title=tab.title,
+                text=item.text,
+                mode=item.progress.mode,
+                current=item.progress.normalized_current(),
+                target=item.progress.normalized_target(),
+                unit=item.progress.unit.strip(),
+                percent=item.progress.percent(),
+                updated_at=ts,
+            )
+        )
+        log.updated_at = ts
+
     def update_logged_item_text(
         self, item_id: str, new_text: str, now: Optional[datetime] = None
     ) -> None:
@@ -562,11 +776,17 @@ class AppState:
         log = self.daily_logs.get(date_ymd)
         if log is None:
             return
+        changed = False
         for rec in log.completed:
             if rec.item_id == item_id:
                 rec.text = new_text
-                log.updated_at = now_iso(now)
-                break
+                changed = True
+        for rec in log.progress_updates:
+            if rec.item_id == item_id:
+                rec.text = new_text
+                changed = True
+        if changed:
+            log.updated_at = now_iso(now)
 
     def update_logged_tab_title(
         self, tab_id: str, new_title: str, now: Optional[datetime] = None
@@ -577,6 +797,10 @@ class AppState:
             return
         changed = False
         for rec in log.completed:
+            if rec.tab_id == tab_id:
+                rec.tab_title = new_title
+                changed = True
+        for rec in log.progress_updates:
             if rec.tab_id == tab_id:
                 rec.tab_title = new_title
                 changed = True

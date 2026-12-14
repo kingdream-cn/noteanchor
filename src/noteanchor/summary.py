@@ -5,11 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 import re
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Set, Tuple
 
 from noteanchor.models import (
     AppState,
     DailyCompletionRecord,
+    DailyProgressRecord,
     TodoItem,
     WEEKDAY_LABELS,
     local_now,
@@ -31,6 +32,8 @@ class SummaryDraft:
     completed_count: int
     pending_count: int
     header_label: str
+    in_progress_count: int = 0
+    tomorrow_count: int = 0
 
 
 def clean_task_title(text: str) -> str:
@@ -69,7 +72,7 @@ def get_day_completed_records(
 ) -> List[DailyCompletionRecord]:
     """Collect deduplicated completed records for a specific local date."""
     records: List[DailyCompletionRecord] = []
-    seen: set[str] = set()
+    seen: Set[str] = set()
 
     log = state.daily_logs.get(date_ymd)
     if log is not None:
@@ -107,11 +110,72 @@ def get_day_completed_records(
     return records
 
 
+def get_day_progress_records(
+    state: AppState,
+    date_ymd: str,
+    *,
+    exclude_item_ids: Sequence[str] = (),
+    scope_tab_id: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> List[DailyProgressRecord]:
+    """Collect in-progress long-term tasks that made progress on date_ymd (< 100%)."""
+    excluded = set(exclude_item_ids)
+    records: List[DailyProgressRecord] = []
+    seen: Set[str] = set()
+
+    log = state.daily_logs.get(date_ymd)
+    if log is not None:
+        for rec in log.progress_updates:
+            if scope_tab_id and rec.tab_id != scope_tab_id:
+                continue
+            if rec.item_id in excluded or rec.item_id in seen:
+                continue
+            if rec.percent >= 100:
+                continue
+            records.append(rec)
+            seen.add(rec.item_id)
+
+    # For today, also pick up live in-progress items updated today not yet in log.
+    today = today_local_str(now)
+    if date_ymd == today:
+        for tab in state.active_tabs():
+            if tab.tab_type != "todo":
+                continue
+            if scope_tab_id and tab.id != scope_tab_id:
+                continue
+            for item in tab.active_items():
+                if item.completed or not item.progress.enabled:
+                    continue
+                if item.id in excluded or item.id in seen:
+                    continue
+                if item.progress.last_updated_date == today and item.progress.percent() < 100:
+                    records.append(
+                        DailyProgressRecord(
+                            item_id=item.id,
+                            tab_id=tab.id,
+                            tab_title=tab.title,
+                            text=item.text,
+                            mode=item.progress.mode,
+                            current=item.progress.normalized_current(),
+                            target=item.progress.normalized_target(),
+                            unit=item.progress.unit.strip(),
+                            percent=item.progress.percent(),
+                            updated_at=item.updated_at,
+                        )
+                    )
+                    seen.add(item.id)
+
+    return records
+
+
 def get_pending_items(
     state: AppState,
     *,
     scope_tab_id: Optional[str] = None,
+    now: Optional[datetime] = None,
+    include_future: bool = False,
 ) -> List[Tuple[str, TodoItem]]:
+    today = today_local_str(now)
     pending: List[Tuple[str, TodoItem]] = []
     for tab in state.active_tabs():
         if tab.tab_type != "todo":
@@ -119,21 +183,55 @@ def get_pending_items(
         if scope_tab_id and tab.id != scope_tab_id:
             continue
         for item in tab.active_items():
-            if not item.completed:
-                pending.append((tab.title, item))
+            if item.completed:
+                continue
+            if not include_future and item.is_scheduled_future(today):
+                continue
+            pending.append((tab.title, item))
     return pending
+
+
+def get_tomorrow_items(
+    state: AppState,
+    *,
+    scope_tab_id: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> List[Tuple[str, TodoItem]]:
+    today = today_local_str(now)
+    planned: List[Tuple[str, TodoItem]] = []
+    for tab in state.active_tabs():
+        if tab.tab_type != "todo":
+            continue
+        if scope_tab_id and tab.id != scope_tab_id:
+            continue
+        for item in tab.active_items():
+            if not item.completed and item.is_scheduled_future(today):
+                planned.append((tab.title, item))
+    return planned
 
 
 def _format_overview_sentence(
     titles: List[str],
-    pending_count: int,
+    progress_records: List[DailyProgressRecord],
+    today_pending_count: int,
+    tomorrow_count: int,
     *,
     period_word: str = "今日",
     include_pending_hint: bool = True,
 ) -> str:
     n = len(titles)
-    if n == 0:
+    p_count = len(progress_records)
+
+    if n == 0 and p_count == 0:
         base = f"{period_word}暂未记录已完成的任务。"
+    elif n == 0 and p_count > 0:
+        prog_bits = [
+            f"{clean_task_title(r.text)}（{r.summary_label()}）"
+            for r in progress_records[:2]
+            if clean_task_title(r.text)
+        ]
+        suffix = "等" if p_count > 2 else ""
+        base = f"{period_word}重点推进了 {p_count} 项长期任务：{'、'.join(prog_bits)}{suffix}。"
     elif n == 1:
         base = f"{period_word}共完成 1 项任务：「{titles[0]}」。"
     elif n <= 3:
@@ -143,8 +241,23 @@ def _format_overview_sentence(
         head = "、".join(titles[:3])
         base = f"{period_word}共完成 {n} 项任务，重点推进了{head}等事项。"
 
-    if include_pending_hint and pending_count > 0:
-        return f"{base}目前还有 {pending_count} 项待办待后续推进。"
+    if n > 0 and p_count > 0:
+        prog_bits = [
+            f"{clean_task_title(r.text)} {r.percent}%"
+            for r in progress_records[:2]
+            if clean_task_title(r.text)
+        ]
+        if prog_bits:
+            extra = "等" if p_count > 2 else ""
+            base += f"另有 {p_count} 项长期任务推进中（{'、'.join(prog_bits)}{extra}）。"
+
+    if include_pending_hint:
+        if tomorrow_count > 0 and today_pending_count > 0:
+            base += f"已规划明日任务 {tomorrow_count} 项，另有 {today_pending_count} 项待续。"
+        elif tomorrow_count > 0:
+            base += f"已规划明日任务 {tomorrow_count} 项。"
+        elif today_pending_count > 0:
+            base += f"目前还有 {today_pending_count} 项待办待后续推进。"
     return base
 
 
@@ -165,13 +278,34 @@ def build_daily_summary(
     records = get_day_completed_records(
         state, target_ymd, scope_tab_id=scope_tab_id, now=current
     )
+    completed_ids = [r.item_id for r in records]
     titles = [clean_task_title(r.text) for r in records if clean_task_title(r.text)]
-    pending = get_pending_items(state, scope_tab_id=scope_tab_id) if (is_today and include_pending) else []
+
+    progress_records = get_day_progress_records(
+        state,
+        target_ymd,
+        exclude_item_ids=completed_ids,
+        scope_tab_id=scope_tab_id,
+        now=current,
+    )
+
+    tomorrow_items = (
+        get_tomorrow_items(state, scope_tab_id=scope_tab_id, now=current)
+        if (is_today and include_pending)
+        else []
+    )
+    today_pending = (
+        get_pending_items(state, scope_tab_id=scope_tab_id, now=current, include_future=False)
+        if (is_today and include_pending)
+        else []
+    )
 
     period_word = "今日" if is_today else f"{target_ymd}"
     overview = _format_overview_sentence(
         titles,
-        len(pending),
+        progress_records,
+        len(today_pending),
+        len(tomorrow_items),
         period_word=period_word,
         include_pending_hint=(is_today and include_pending),
     )
@@ -181,8 +315,20 @@ def build_daily_summary(
         lines = [overview]
         if len(titles) > 3:
             lines.append("全部完成项：" + "；".join(titles) + "。")
-        if pending:
-            pend_titles = [clean_task_title(it.text) for _, it in pending if clean_task_title(it.text)]
+        if progress_records and len(titles) > 0:
+            p_list = [
+                f"{clean_task_title(r.text)}（{r.summary_label()}）"
+                for r in progress_records
+                if clean_task_title(r.text)
+            ]
+            if p_list:
+                lines.append("长期任务进展：" + "；".join(p_list) + "。")
+        if tomorrow_items:
+            tm_titles = [clean_task_title(it.text) for _, it in tomorrow_items if clean_task_title(it.text)]
+            if tm_titles:
+                lines.append("明日计划：" + "、".join(tm_titles) + "。")
+        if today_pending:
+            pend_titles = [clean_task_title(it.text) for _, it in today_pending if clean_task_title(it.text)]
             if pend_titles:
                 lines.append("待续事项：" + "、".join(pend_titles) + "。")
         text = "\n".join(lines)
@@ -195,20 +341,48 @@ def build_daily_summary(
         else:
             lines.append("- （暂无已完成项，可在此手动补充）")
 
-        if pending:
-            lines.extend(["", "#### 明日待续"])
-            for _, item in pending:
+        if progress_records:
+            lines.extend(["", "#### 进行中（长期任务）"])
+            for rec in progress_records:
+                t = clean_task_title(rec.text)
+                if t:
+                    lines.append(f"- **{t}**（当前进度 {rec.summary_label()}）：")
+
+        if tomorrow_items and today_pending:
+            lines.extend(["", "#### 明日计划"])
+            for _, item in tomorrow_items:
                 t = clean_task_title(item.text)
                 if t:
                     lines.append(f"- {t}")
+            lines.extend(["", "#### 今日未完成（顺延）"])
+            for _, item in today_pending:
+                t = clean_task_title(item.text)
+                if t:
+                    prog_note = f"（进度 {item.progress.compact_label()}）" if item.progress.enabled else ""
+                    lines.append(f"- {t}{prog_note}")
+        elif tomorrow_items:
+            lines.extend(["", "#### 明日计划"])
+            for _, item in tomorrow_items:
+                t = clean_task_title(item.text)
+                if t:
+                    lines.append(f"- {t}")
+        elif today_pending:
+            lines.extend(["", "#### 明日待续"])
+            for _, item in today_pending:
+                t = clean_task_title(item.text)
+                if t:
+                    prog_note = f"（进度 {item.progress.compact_label()}）" if item.progress.enabled else ""
+                    lines.append(f"- {t}{prog_note}")
         text = "\n".join(lines)
 
     return SummaryDraft(
         text=text,
-        completed_ids=[r.item_id for r in records],
+        completed_ids=completed_ids,
         completed_count=len(records),
-        pending_count=len(pending),
+        pending_count=len(today_pending),
         header_label=header_label,
+        in_progress_count=len(progress_records),
+        tomorrow_count=len(tomorrow_items),
     )
 
 
@@ -229,6 +403,7 @@ def build_weekly_summary(
     day_buckets: List[Tuple[str, List[DailyCompletionRecord]]] = []
     all_titles: List[str] = []
     all_ids: List[str] = []
+    weekly_progress_by_id: dict[str, DailyProgressRecord] = {}
 
     for offset in range(7):
         day_d = monday + timedelta(days=offset)
@@ -243,15 +418,32 @@ def build_weekly_summary(
                 t = clean_task_title(r.text)
                 if t:
                     all_titles.append(t)
+        day_progs = get_day_progress_records(
+            state, day_ymd, scope_tab_id=scope_tab_id, now=current
+        )
+        for p in day_progs:
+            weekly_progress_by_id[p.item_id] = p
 
-    pending = get_pending_items(state, scope_tab_id=scope_tab_id) if include_pending else []
+    completed_id_set = set(all_ids)
+    weekly_progress = [
+        p for pid, p in weekly_progress_by_id.items() if pid not in completed_id_set and p.percent < 100
+    ]
 
-    if not all_titles:
+    pending = (
+        get_pending_items(state, scope_tab_id=scope_tab_id, now=current, include_future=True)
+        if include_pending
+        else []
+    )
+
+    if not all_titles and not weekly_progress:
         overview = f"本周（{header_label}）暂未记录已完成的任务。"
+    elif not all_titles and weekly_progress:
+        p_bits = [f"{clean_task_title(r.text)}（{r.summary_label()}）" for r in weekly_progress[:2]]
+        overview = f"本周（{header_label}）重点推进了 {len(weekly_progress)} 项长期任务：{'、'.join(p_bits)}。"
     elif len(all_titles) <= 3:
         overview = (
             f"本周（{header_label}）共在 {len(day_buckets)} 天内完成 {len(all_titles)} 项任务，"
-            f"主要完成了{'、'.join(all_titles)}。"
+            f"主要推进了{'、'.join(all_titles)}。"
         )
     else:
         overview = (
@@ -270,6 +462,9 @@ def build_weekly_summary(
             day_titles = [clean_task_title(r.text) for r in recs if clean_task_title(r.text)]
             if day_titles:
                 lines.append(f"周{wd}（{d.strftime('%m-%d')}）：" + "；".join(day_titles) + "。")
+        if weekly_progress:
+            p_list = [f"{clean_task_title(r.text)}（{r.summary_label()}）" for r in weekly_progress]
+            lines.append("长期任务进展：" + "；".join(p_list) + "。")
         if pending:
             pend_titles = [clean_task_title(it.text) for _, it in pending if clean_task_title(it.text)]
             if pend_titles:
@@ -289,12 +484,20 @@ def build_weekly_summary(
         else:
             lines.extend(["", "- （本周暂无已完成记录）"])
 
+        if weekly_progress:
+            lines.extend(["", "#### 进行中（长期任务）"])
+            for rec in weekly_progress:
+                t = clean_task_title(rec.text)
+                if t:
+                    lines.append(f"- **{t}**（当前进度 {rec.summary_label()}）：")
+
         if pending:
             lines.extend(["", "#### 未完成 / 下周待续"])
             for _, item in pending:
                 t = clean_task_title(item.text)
                 if t:
-                    lines.append(f"- {t}")
+                    prog_note = f"（进度 {item.progress.compact_label()}）" if item.progress.enabled else ""
+                    lines.append(f"- {t}{prog_note}")
         text = "\n".join(lines)
 
     return SummaryDraft(
@@ -303,6 +506,7 @@ def build_weekly_summary(
         completed_count=len(all_ids),
         pending_count=len(pending),
         header_label=header_label,
+        in_progress_count=len(weekly_progress),
     )
 
 
@@ -331,14 +535,20 @@ def append_new_completions_to_draft(
         return f"{base}\n{addition}" if base else addition
 
     lines = existing_draft.splitlines()
-    # Find highest existing numbered bullet and optional "#### 明日待续" insertion point.
+    # Find highest existing numbered bullet and first post-completion section header.
     max_num = 0
     insert_at: Optional[int] = None
+    next_section_prefixes = (
+        "#### 进行中",
+        "#### 明日计划",
+        "#### 明日待续",
+        "#### 今日未完成",
+    )
     for i, line in enumerate(lines):
         m = _NUMBERED_LINE_RE.match(line)
         if m:
             max_num = max(max_num, int(m.group(1)))
-        if insert_at is None and line.strip().startswith("#### 明日待续"):
+        if insert_at is None and line.strip().startswith(next_section_prefixes):
             insert_at = i
 
     appended_lines = [
@@ -347,7 +557,6 @@ def append_new_completions_to_draft(
     ]
 
     if insert_at is not None:
-        # Insert right before the blank line preceding "#### 明日待续".
         pos = insert_at
         while pos > 0 and lines[pos - 1].strip() == "":
             pos -= 1

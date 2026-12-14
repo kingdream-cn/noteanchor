@@ -15,7 +15,7 @@ from PyQt5.QtWidgets import QApplication
 from noteanchor import APP_DISPLAY_NAME, APP_ID, __version__
 from noteanchor.autostart import is_autostart_enabled
 from noteanchor.icons import app_icon
-from noteanchor.models import now_iso
+from noteanchor.models import now_iso, today_local_str
 from noteanchor.recurrence import build_tray_summary, schedule_snooze
 from noteanchor.scheduler import ReminderScheduler
 from noteanchor.single_instance import SingleInstanceGuard
@@ -135,6 +135,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         item.completed = True
         item.completed_at = ts
         item.reminder.snooze_until = None
+        item.scheduled_date = None
+        if item.progress.enabled:
+            item.progress.current = item.progress.normalized_target()
+            item.progress.last_updated_date = today_local_str()
         item.updated_at = ts
         window.state.record_completion(tab, item)
         storage.save(window.state)

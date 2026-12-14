@@ -65,9 +65,9 @@ class _SearchHitCard(QFrame):
         center.addWidget(title)
 
         meta_parts = [hit.tab_title]
-        if hit.kind == "note" and hit.snippet:
+        if hit.snippet:
             meta_parts.append(hit.snippet)
-        elif hit.reminder_badge:
+        if hit.reminder_badge:
             prefix = "已逾期 · " if hit.overdue else "⏰ "
             meta_parts.append(f"{prefix}{hit.reminder_badge}")
         elif hit.completed:

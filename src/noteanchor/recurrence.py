@@ -52,17 +52,17 @@ def _slot_key(dt: datetime) -> str:
 
 
 def apply_daily_reset(state: AppState, now: Optional[datetime] = None) -> List[str]:
-    """Reset completed recurring todo items once local calendar date advances.
+    """Advance daily calendar state at midnight or next launch:
 
-    Handles both live midnight transitions and multi-day machine power-offs.
-    Returns list of reset item IDs.
+    1. Promote any scheduled future/tomorrow tasks whose scheduled_date <= today into today.
+    2. Reset completed recurring todo items once local calendar date advances.
+    Returns list of affected item IDs (promoted or reset).
     """
     current = _ensure_local(now)
     today = today_local_str(current)
-    if state.last_reset_date >= today:
-        return []
+    date_advanced = state.last_reset_date < today
 
-    reset_ids: List[str] = []
+    affected_ids: List[str] = []
     ts = now_iso(current)
 
     for tab in state.active_tabs():
@@ -70,11 +70,22 @@ def apply_daily_reset(state: AppState, now: Optional[datetime] = None) -> List[s
             continue
         tab_changed = False
         for item in tab.active_items():
+            # Always promote tasks whose scheduled_date has arrived (<= today).
+            if item.scheduled_date is not None and item.scheduled_date <= today:
+                item.scheduled_date = None
+                item.updated_at = ts
+                affected_ids.append(item.id)
+                tab_changed = True
+
+            if not date_advanced:
+                continue
+
             if item.reminder.is_recurring() and item.completed:
                 item.completed = False
                 item.completed_at = None
                 item.updated_at = ts
-                reset_ids.append(item.id)
+                if item.id not in affected_ids:
+                    affected_ids.append(item.id)
                 tab_changed = True
             # Clear stale expired snoozes from previous days for recurring items.
             if item.reminder.is_recurring() and item.reminder.snooze_until:
@@ -89,9 +100,11 @@ def apply_daily_reset(state: AppState, now: Optional[datetime] = None) -> List[s
         if tab_changed:
             tab.updated_at = ts
 
-    state.last_reset_date = today
-    state.updated_at = ts
-    return reset_ids
+    if date_advanced:
+        state.last_reset_date = today
+    if date_advanced or affected_ids:
+        state.updated_at = ts
+    return affected_ids
 
 
 def _parse_snooze(item: TodoItem) -> Optional[datetime]:
@@ -152,8 +165,11 @@ def next_trigger_for_item(
             if rem.repeat == "weekly" and not rem.weekdays:
                 regular_candidate = None
             else:
-                for offset in range(0, 8):
+                min_day_str = item.scheduled_date if item.is_scheduled_future(today_local_str(current)) else None
+                for offset in range(0, 14 if min_day_str else 8):
                     candidate_day = current + timedelta(days=offset)
+                    if min_day_str and candidate_day.strftime("%Y-%m-%d") < min_day_str:
+                        continue
                     if not _matches_repeat_day(rem.repeat, rem.weekdays, candidate_day):
                         continue
                     target_dt = _make_local_dt(candidate_day, hour, minute)
@@ -299,6 +315,7 @@ def build_tray_summary(
     current = _ensure_local(now)
     today_str = today_local_str(current)
     pending_count = 0
+    tomorrow_count = 0
     earliest_dt: Optional[datetime] = None
     earliest_text = ""
 
@@ -307,7 +324,10 @@ def build_tray_summary(
             continue
         for item in tab.active_items():
             if not item.completed:
-                pending_count += 1
+                if item.is_scheduled_future(today_str):
+                    tomorrow_count += 1
+                else:
+                    pending_count += 1
             trig = next_trigger_for_item(item, current)
             if trig is None:
                 continue
@@ -318,6 +338,8 @@ def build_tray_summary(
 
     if pending_count == 0:
         base = "今日待办已全部完成"
+        if tomorrow_count > 0:
+            base += f" · 明日计划 {tomorrow_count} 项"
     else:
         base = f"剩余 {pending_count} 项待办"
 

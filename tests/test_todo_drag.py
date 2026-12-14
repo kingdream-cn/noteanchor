@@ -27,7 +27,7 @@ def test_pointer_drag_reorders_pending_items() -> None:
     emitted: list[list[str]] = []
     view.items_reordered.connect(emitted.append)
 
-    rows = view._list_widget._rows_for_group(False)
+    rows = view._list_widget._rows_for_group("today")
     assert [r.item_id for r in rows] == [a.id, b.id, c.id]
 
     # Drag row 3 (c) by its text label up to the top of row 1 (a)

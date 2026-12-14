@@ -235,6 +235,70 @@ def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
     QToolButton#quickAddBtn:hover {{
         background-color: {p.tab_bg};
     }}
+    QPushButton#dayTargetToggle {{
+        background-color: {p.input_bg};
+        color: {p.muted};
+        border: 1px solid {p.border};
+        border-radius: 8px;
+        padding: 0px 7px;
+        font-size: {small_font}px;
+        font-weight: 500;
+    }}
+    QPushButton#dayTargetToggle:hover {{
+        border-color: {p.accent};
+        color: {p.text};
+    }}
+    QPushButton#dayTargetToggle:checked {{
+        background-color: {p.badge_bg};
+        border-color: {p.accent};
+        color: {p.badge_text};
+        font-weight: 600;
+    }}
+    QPushButton#tomorrowHeaderBtn {{
+        background: transparent;
+        color: {p.badge_text};
+        border: none;
+        border-radius: 6px;
+        padding: 5px 6px 3px 6px;
+        font-size: {small_font}px;
+        font-weight: 600;
+        text-align: left;
+    }}
+    QPushButton#tomorrowHeaderBtn:hover {{
+        background-color: {p.hover_bg};
+    }}
+    QPushButton.tomorrowPill {{
+        background-color: {p.badge_bg};
+        color: {p.badge_text};
+        border: none;
+        border-radius: 8px;
+        padding: 1px 7px;
+        font-size: {small_font}px;
+        text-align: left;
+    }}
+    QPushButton.tomorrowPill:hover {{
+        background-color: {p.accent};
+        color: #FFFFFF;
+    }}
+    QLabel.progressLabel {{
+        color: {p.badge_text};
+        font-size: {small_font}px;
+        font-weight: 600;
+        background: transparent;
+    }}
+    QToolButton.progressStepBtn {{
+        background-color: {p.badge_bg};
+        color: {p.badge_text};
+        border: none;
+        border-radius: 5px;
+        font-size: {small_font}px;
+        font-weight: 700;
+        padding: 0px;
+    }}
+    QToolButton.progressStepBtn:hover {{
+        background-color: {p.accent};
+        color: #FFFFFF;
+    }}
     QPlainTextEdit#noteEditor {{
         background-color: transparent;
         color: {p.text};

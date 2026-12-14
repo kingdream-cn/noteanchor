@@ -1,11 +1,11 @@
-"""Todo checklist view with inline edit, smooth in-widget pointer drag reordering, and reminders."""
+"""Todo checklist view with tomorrow planning section, long-term progress bars, and pointer drag."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import List, Optional, Tuple
 
-from PyQt5.QtCore import QEvent, QPoint, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPixmap
 from PyQt5.QtWidgets import (
     QApplication,
@@ -13,6 +13,7 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -22,15 +23,79 @@ from PyQt5.QtWidgets import (
 )
 
 from noteanchor.icons import svg_icon
-from noteanchor.models import NoteTab, TodoItem
+from noteanchor.models import NoteTab, ProgressConfig, TodoItem, today_local_str
 from noteanchor.recurrence import is_item_overdue
 from noteanchor.ui.theme import ThemePalette, get_palette
+
+
+class _ProgressTrackWidget(QWidget):
+    """Clickable, sleek rounded horizontal progress track for long-term tasks."""
+
+    ratio_clicked = pyqtSignal(float)  # 0.0 .. 1.0
+    double_clicked = pyqtSignal()
+
+    def __init__(
+        self,
+        percent: int,
+        track_color: str,
+        fill_color: str,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._percent = max(0, min(100, int(percent)))
+        self._track_color = QColor(track_color)
+        self._fill_color = QColor(fill_color)
+        self.setFixedHeight(14)
+        self.setMinimumWidth(68)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("点击进度条直接定位进度，双击打开详细设置")
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            w = max(1, self.width())
+            ratio = max(0.0, min(1.0, event.x() / float(w)))
+            self.ratio_clicked.emit(ratio)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self.double_clicked.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
+
+        bar_h = 6.0
+        y = (self.height() - bar_h) / 2.0
+        w = float(self.width())
+        radius = bar_h / 2.0
+
+        painter.setBrush(self._track_color)
+        painter.drawRoundedRect(QRectF(0.0, y, w, bar_h), radius, radius)
+
+        if self._percent > 0:
+            fill_w = max(bar_h, w * (self._percent / 100.0))
+            fill_w = min(w, fill_w)
+            painter.setBrush(self._fill_color)
+            painter.drawRoundedRect(QRectF(0.0, y, fill_w, bar_h), radius, radius)
+        painter.end()
 
 
 class TodoRowWidget(QFrame):
     toggled = pyqtSignal(str, bool)
     edited = pyqtSignal(str, str)
     reminder_clicked = pyqtSignal(str)
+    progress_clicked = pyqtSignal(str)
+    progress_stepped = pyqtSignal(str, int)  # item_id, direction (-1 or +1)
+    progress_ratio_set = pyqtSignal(str, float)  # item_id, ratio 0..1
+    move_day_requested = pyqtSignal(str, bool)  # item_id, to_tomorrow
     deleted = pyqtSignal(str)
     drag_requested = pyqtSignal(object, QPoint, QPoint)  # row, global_pos, local_hotspot
 
@@ -38,11 +103,13 @@ class TodoRowWidget(QFrame):
         self,
         item: TodoItem,
         palette: ThemePalette,
+        group_key: str,  # "today", "tomorrow", or "completed"
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.item_id = item.id
-        self.is_completed = item.completed
+        self.group_key = group_key
+        self.is_completed = group_key == "completed"
         self._item = item
         self._palette = palette
         self._press_global: Optional[QPoint] = None
@@ -50,10 +117,12 @@ class TodoRowWidget(QFrame):
 
         self.setProperty("class", "todoRow")
         self.setObjectName("todoRow")
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._open_context_menu)
 
         root = QHBoxLayout(self)
         root.setContentsMargins(2, 5, 4, 5)
-        root.setSpacing(6)
+        root.setSpacing(5)
 
         # Subtle drag grip handle on left
         self._grip = QLabel(self)
@@ -75,10 +144,10 @@ class TodoRowWidget(QFrame):
         self._apply_checkbox_style()
         root.addWidget(self._check_btn, 0, Qt.AlignTop)
 
-        # Center column: text / inline editor + optional reminder badge
+        # Center column: text / inline editor + optional progress bar + badges
         center = QVBoxLayout()
         center.setContentsMargins(2, 0, 0, 0)
-        center.setSpacing(3)
+        center.setSpacing(4)
 
         self._label = QLabel(item.text, self)
         self._label.setWordWrap(True)
@@ -86,7 +155,7 @@ class TodoRowWidget(QFrame):
         self._label.setProperty(
             "class", "todoTextCompleted" if item.completed else "todoText"
         )
-        self._label.setToolTip("按住上下拖动排序，双击编辑任务内容")
+        self._label.setToolTip("按住上下拖动排序，双击编辑任务内容，右键更多操作")
         center.addWidget(self._label)
 
         self._editor = QLineEdit(item.text, self)
@@ -99,50 +168,173 @@ class TodoRowWidget(QFrame):
         self._label.installEventFilter(self)
         self._editor.installEventFilter(self)
 
-        badge_text, overdue = self._build_badge(item)
-        if badge_text:
-            badge_btn = QPushButton(badge_text, self)
-            badge_btn.setCursor(Qt.PointingHandCursor)
-            badge_btn.setProperty(
-                "class", "reminderBadgeOverdue" if overdue else "reminderBadge"
+        # Optional inline progress bar for long-term tasks
+        if item.progress.enabled:
+            prog_row = QHBoxLayout()
+            prog_row.setContentsMargins(0, 1, 0, 0)
+            prog_row.setSpacing(4)
+
+            track_bg = "#334155" if palette.is_dark else palette.border
+            track = _ProgressTrackWidget(
+                item.progress.percent(),
+                track_bg,
+                palette.accent,
+                self,
             )
-            badge_btn.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-            badge_btn.setToolTip("点击修改提醒时间或循环规则")
-            badge_btn.clicked.connect(lambda: self.reminder_clicked.emit(self.item_id))
-            center.addWidget(badge_btn, 0, Qt.AlignLeft)
+            track.ratio_clicked.connect(
+                lambda r: self.progress_ratio_set.emit(self.item_id, r)
+            )
+            track.double_clicked.connect(
+                lambda: self.progress_clicked.emit(self.item_id)
+            )
+            prog_row.addWidget(track, 1)
+
+            prog_lbl = QLabel(item.progress.compact_label(), self)
+            prog_lbl.setProperty("class", "progressLabel")
+            prog_row.addWidget(prog_lbl, 0)
+
+            step_delta = item.progress.step_delta()
+            unit_hint = "%" if item.progress.mode == "percent" else ""
+
+            minus_btn = QToolButton(self)
+            minus_btn.setProperty("class", "progressStepBtn")
+            minus_btn.setText("−")
+            minus_btn.setFixedSize(18, 18)
+            minus_btn.setCursor(Qt.PointingHandCursor)
+            minus_btn.setToolTip(f"减少进度 (-{step_delta}{unit_hint})")
+            minus_btn.clicked.connect(lambda: self.progress_stepped.emit(self.item_id, -1))
+            prog_row.addWidget(minus_btn, 0)
+
+            plus_btn = QToolButton(self)
+            plus_btn.setProperty("class", "progressStepBtn")
+            plus_btn.setText("+")
+            plus_btn.setFixedSize(18, 18)
+            plus_btn.setCursor(Qt.PointingHandCursor)
+            plus_btn.setToolTip(f"推进进度 (+{step_delta}{unit_hint})")
+            plus_btn.clicked.connect(lambda: self.progress_stepped.emit(self.item_id, 1))
+            prog_row.addWidget(plus_btn, 0)
+
+            center.addLayout(prog_row)
+
+        # Badges row (tomorrow tag and/or reminder badge)
+        badge_text, overdue = self._build_badge(item)
+        show_tomorrow_pill = group_key == "tomorrow"
+        if badge_text or show_tomorrow_pill:
+            badges_row = QHBoxLayout()
+            badges_row.setContentsMargins(0, 0, 0, 0)
+            badges_row.setSpacing(5)
+
+            if show_tomorrow_pill:
+                date_suffix = ""
+                if item.scheduled_date:
+                    parts = item.scheduled_date.split("-")
+                    if len(parts) == 3:
+                        date_suffix = f" {parts[1]}-{parts[2]}"
+                tm_btn = QPushButton(f"明日{date_suffix} · 移入今日", self)
+                tm_btn.setCursor(Qt.PointingHandCursor)
+                tm_btn.setProperty("class", "tomorrowPill")
+                tm_btn.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+                tm_btn.setToolTip("点击立即移入今日待办（否则次日零点自动转入今日）")
+                tm_btn.clicked.connect(lambda: self.move_day_requested.emit(self.item_id, False))
+                badges_row.addWidget(tm_btn, 0, Qt.AlignLeft)
+
+            if badge_text:
+                badge_btn = QPushButton(badge_text, self)
+                badge_btn.setCursor(Qt.PointingHandCursor)
+                badge_btn.setProperty(
+                    "class", "reminderBadgeOverdue" if overdue else "reminderBadge"
+                )
+                badge_btn.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+                badge_btn.setToolTip("点击修改提醒时间或循环规则")
+                badge_btn.clicked.connect(lambda: self.reminder_clicked.emit(self.item_id))
+                badges_row.addWidget(badge_btn, 0, Qt.AlignLeft)
+
+            badges_row.addStretch(1)
+            center.addLayout(badges_row)
 
         root.addLayout(center, 1)
 
-        # Right action icons
+        # Right action icons (compact 22x22)
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(2)
+        actions.setSpacing(1)
+
+        prog_btn = QToolButton(self)
+        prog_btn.setProperty("class", "rowActionBtn")
+        prog_btn.setFixedSize(22, 22)
+        prog_btn.setCursor(Qt.PointingHandCursor)
+        prog_btn.setToolTip(
+            f"修改长期进度（当前 {item.progress.compact_label()}）"
+            if item.progress.enabled
+            else "开启长期任务进度条"
+        )
+        prog_icon = "progress_active" if item.progress.enabled else "progress"
+        prog_color = palette.accent if item.progress.enabled else palette.muted
+        prog_btn.setIcon(svg_icon(prog_icon, prog_color, 13))
+        prog_btn.setIconSize(QSize(13, 13))
+        prog_btn.clicked.connect(lambda: self.progress_clicked.emit(self.item_id))
+        actions.addWidget(prog_btn)
 
         has_rem = item.reminder.enabled or bool(item.reminder.snooze_until)
         bell_btn = QToolButton(self)
         bell_btn.setProperty("class", "rowActionBtn")
-        bell_btn.setFixedSize(24, 24)
+        bell_btn.setFixedSize(22, 22)
         bell_btn.setCursor(Qt.PointingHandCursor)
         bell_btn.setToolTip("设置定时/循环提醒")
         bell_icon_name = "bell_filled" if has_rem else "bell"
         bell_color = palette.accent if has_rem else palette.muted
-        bell_btn.setIcon(svg_icon(bell_icon_name, bell_color, 14))
-        bell_btn.setIconSize(QSize(14, 14))
+        bell_btn.setIcon(svg_icon(bell_icon_name, bell_color, 13))
+        bell_btn.setIconSize(QSize(13, 13))
         bell_btn.clicked.connect(lambda: self.reminder_clicked.emit(self.item_id))
         actions.addWidget(bell_btn)
 
         del_btn = QToolButton(self)
         del_btn.setProperty("class", "rowActionBtn")
-        del_btn.setFixedSize(24, 24)
+        del_btn.setFixedSize(22, 22)
         del_btn.setCursor(Qt.PointingHandCursor)
-        del_btn.setToolTip("删除任务")
-        del_btn.setIcon(svg_icon("close", palette.muted, 13))
-        del_btn.setIconSize(QSize(13, 13))
+        del_btn.setToolTip("删除任务（5 秒内可撤销）")
+        del_btn.setIcon(svg_icon("close", palette.muted, 12))
+        del_btn.setIconSize(QSize(12, 12))
         del_btn.clicked.connect(lambda: self.deleted.emit(self.item_id))
         actions.addWidget(del_btn)
 
         root.addLayout(actions, 0)
         root.setAlignment(actions, Qt.AlignTop)
+
+    def _open_context_menu(self, pos: QPoint) -> None:
+        menu = QMenu(self)
+        act_move_day = None
+        if self.group_key == "today":
+            act_move_day = menu.addAction(
+                svg_icon("calendar", self._palette.accent, 14), "移至明日计划"
+            )
+        elif self.group_key == "tomorrow":
+            act_move_day = menu.addAction(
+                svg_icon("calendar", self._palette.accent, 14), "移入今日待办"
+            )
+
+        act_prog = menu.addAction(
+            svg_icon("progress", self._palette.accent, 14),
+            "调整长期任务进度..." if self._item.progress.enabled else "开启长期任务进度条...",
+        )
+        act_rem = menu.addAction(svg_icon("bell", self._palette.accent, 14), "设置定时 / 循环提醒...")
+        act_edit = menu.addAction("编辑任务文字")
+        menu.addSeparator()
+        act_del = menu.addAction("删除任务")
+
+        chosen = menu.exec_(self.mapToGlobal(pos))
+        if chosen is None:
+            return
+        if act_move_day is not None and chosen == act_move_day:
+            self.move_day_requested.emit(self.item_id, self.group_key == "today")
+        elif chosen == act_prog:
+            self.progress_clicked.emit(self.item_id)
+        elif chosen == act_rem:
+            self.reminder_clicked.emit(self.item_id)
+        elif chosen == act_edit:
+            self.start_editing()
+        elif chosen == act_del:
+            self.deleted.emit(self.item_id)
 
     def _apply_checkbox_style(self) -> None:
         p = self._palette
@@ -279,11 +471,7 @@ class TodoRowWidget(QFrame):
 
 
 class _SortableListContainer(QWidget):
-    """Pure in-widget pointer drag-and-drop list container.
-
-    Avoids OS-level XDND so reordering works identically on X11 desktop-below mode,
-    translucent frameless windows, locked windows, and Wayland.
-    """
+    """Pure in-widget pointer drag-and-drop list container supporting today/tomorrow/completed groups."""
 
     reorder_requested = pyqtSignal(list)  # full ordered list of active item IDs
 
@@ -305,20 +493,20 @@ class _SortableListContainer(QWidget):
     def set_accent(self, hex_color: str) -> None:
         self._accent_color = QColor(hex_color)
 
-    def _rows_for_group(self, is_completed: bool) -> List[TodoRowWidget]:
+    def _rows_for_group(self, group_key: str) -> List[TodoRowWidget]:
         rows: List[TodoRowWidget] = []
         layout = self.layout()
         if layout is None:
             return rows
         for i in range(layout.count()):
             w = layout.itemAt(i).widget()
-            if isinstance(w, TodoRowWidget) and w.is_completed == is_completed:
+            if isinstance(w, TodoRowWidget) and w.group_key == group_key:
                 rows.append(w)
         return rows
 
-    def _compute_drop_slot(self, is_completed: bool, y: int) -> Tuple[int, Optional[int]]:
+    def _compute_drop_slot(self, group_key: str, y: int) -> Tuple[int, Optional[int]]:
         """Return (target_index_in_group, indicator_y_px)."""
-        group_rows = self._rows_for_group(is_completed)
+        group_rows = self._rows_for_group(group_key)
         if not group_rows:
             return (0, None)
 
@@ -334,7 +522,7 @@ class _SortableListContainer(QWidget):
         if self._dragging_row is not None:
             self.cancel_drag()
 
-        group_rows = self._rows_for_group(row.is_completed)
+        group_rows = self._rows_for_group(row.group_key)
         if len(group_rows) <= 1:
             return
 
@@ -378,7 +566,6 @@ class _SortableListContainer(QWidget):
             gy = vp_pos.y() - self._drag_hotspot.y()
             self._ghost.move(gx, gy)
 
-        # Auto-scroll near top/bottom edge of viewport
         vp_h = self._scroll.viewport().height()
         margin = 26
         if vp_pos.y() < margin:
@@ -393,7 +580,7 @@ class _SortableListContainer(QWidget):
             self._auto_scroll_dir = 0
             self._scroll_timer.stop()
 
-        _, ind_y = self._compute_drop_slot(self._dragging_row.is_completed, local_pos.y())
+        _, ind_y = self._compute_drop_slot(self._dragging_row.group_key, local_pos.y())
         if ind_y != self._drop_indicator_y:
             self._drop_indicator_y = ind_y
             self.update()
@@ -411,14 +598,17 @@ class _SortableListContainer(QWidget):
             return
 
         local_pos = self.mapFromGlobal(global_pos)
-        is_completed = row.is_completed
+        group_key = row.group_key
         dragged_id = row.item_id
 
-        pending_ids = [r.item_id for r in self._rows_for_group(False)]
-        completed_ids = [r.item_id for r in self._rows_for_group(True)]
-        target_group = completed_ids if is_completed else pending_ids
+        groups = {
+            "today": [r.item_id for r in self._rows_for_group("today")],
+            "tomorrow": [r.item_id for r in self._rows_for_group("tomorrow")],
+            "completed": [r.item_id for r in self._rows_for_group("completed")],
+        }
+        target_group = groups[group_key]
 
-        target_idx, _ = self._compute_drop_slot(is_completed, local_pos.y())
+        target_idx, _ = self._compute_drop_slot(group_key, local_pos.y())
         self.cancel_drag()
 
         if dragged_id not in target_group:
@@ -432,7 +622,7 @@ class _SortableListContainer(QWidget):
         target_group.insert(target_idx, dragged_id)
 
         if target_idx != old_idx:
-            new_order = pending_ids + completed_ids
+            new_order = groups["today"] + groups["tomorrow"] + groups["completed"]
             QTimer.singleShot(0, lambda order=new_order: self.reorder_requested.emit(order))
 
     def cancel_drag(self) -> None:
@@ -490,12 +680,16 @@ class _SortableListContainer(QWidget):
 
 
 class TodoView(QWidget):
-    """Interactive todo list view with quick input, pointer drag-reorder, and completed section."""
+    """Interactive todo list with Today/Tomorrow quick-add, collapsible Tomorrow section, and progress bars."""
 
-    item_added = pyqtSignal(str)
+    item_added = pyqtSignal(str, bool)  # text, is_tomorrow
     item_toggled = pyqtSignal(str, bool)
     item_edited = pyqtSignal(str, str)
     item_reminder_requested = pyqtSignal(str)
+    item_progress_requested = pyqtSignal(str)
+    item_progress_stepped = pyqtSignal(str, int)
+    item_progress_ratio_set = pyqtSignal(str, float)
+    item_move_day_requested = pyqtSignal(str, bool)  # item_id, to_tomorrow
     item_deleted = pyqtSignal(str)
     items_reordered = pyqtSignal(list)
     clear_completed_requested = pyqtSignal()
@@ -503,21 +697,32 @@ class TodoView(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._palette = get_palette("sky")
+        self._tomorrow_expanded = True
+        self._last_tab: Optional[NoteTab] = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 0)
         layout.setSpacing(8)
 
-        # Quick add bar
+        # Quick add bar with compact Today / Tomorrow toggle
         input_row = QHBoxLayout()
         input_row.setContentsMargins(0, 0, 0, 0)
-        input_row.setSpacing(6)
+        input_row.setSpacing(5)
 
         self._input = QLineEdit(self)
         self._input.setObjectName("quickAddInput")
         self._input.setPlaceholderText("输入今日待办，按 Enter 添加...")
         self._input.returnPressed.connect(self._on_add)
         input_row.addWidget(self._input, 1)
+
+        self._day_toggle = QPushButton("今日", self)
+        self._day_toggle.setObjectName("dayTargetToggle")
+        self._day_toggle.setCheckable(True)
+        self._day_toggle.setFixedHeight(32)
+        self._day_toggle.setCursor(Qt.PointingHandCursor)
+        self._day_toggle.setToolTip("点击切换录入「今日待办」或「明日计划」（明日计划次日零点自动升入今日）")
+        self._day_toggle.toggled.connect(self._on_day_toggle_changed)
+        input_row.addWidget(self._day_toggle, 0)
 
         self._add_btn = QToolButton(self)
         self._add_btn.setObjectName("quickAddBtn")
@@ -561,7 +766,7 @@ class TodoView(QWidget):
         self._clear_btn = QPushButton("清理已完成", footer)
         self._clear_btn.setObjectName("clearCompletedBtn")
         self._clear_btn.setCursor(Qt.PointingHandCursor)
-        self._clear_btn.setToolTip("仅清理已完成的一次性任务，保留每日循环任务")
+        self._clear_btn.setToolTip("仅清理已完成的一次性任务，保留每日循环任务与每日总结日志")
         self._clear_btn.clicked.connect(self.clear_completed_requested.emit)
         self._clear_btn.hide()
         footer_layout.addWidget(self._clear_btn, 0)
@@ -571,14 +776,31 @@ class TodoView(QWidget):
     def focus_input(self) -> None:
         self._input.setFocus()
 
+    def _on_day_toggle_changed(self, is_tomorrow: bool) -> None:
+        if is_tomorrow:
+            self._day_toggle.setText("明日")
+            self._input.setPlaceholderText("输入明日计划，次日零点自动转入今日...")
+        else:
+            self._day_toggle.setText("今日")
+            self._input.setPlaceholderText("输入今日待办，按 Enter 添加...")
+
     def _on_add(self) -> None:
         text = self._input.text().strip()
         if not text:
             return
         self._input.clear()
-        self.item_added.emit(text)
+        is_tomorrow = self._day_toggle.isChecked()
+        if is_tomorrow:
+            self._tomorrow_expanded = True
+        self.item_added.emit(text, is_tomorrow)
+
+    def _toggle_tomorrow_section(self) -> None:
+        self._tomorrow_expanded = not self._tomorrow_expanded
+        if self._last_tab is not None:
+            self.render_tab(self._last_tab, self._palette)
 
     def render_tab(self, tab: NoteTab, palette: ThemePalette) -> None:
+        self._last_tab = tab
         self._palette = palette
         self._list_widget.cancel_drag()
         self._list_widget.set_accent(palette.accent)
@@ -589,8 +811,10 @@ class TodoView(QWidget):
             if w is not None:
                 w.deleteLater()
 
+        today = today_local_str()
         items = tab.active_items()
-        pending = [it for it in items if not it.completed]
+        today_pending = [it for it in items if not it.completed and not it.is_scheduled_future(today)]
+        tomorrow_items = [it for it in items if not it.completed and it.is_scheduled_future(today)]
         completed = [it for it in items if it.completed]
 
         if not items:
@@ -601,28 +825,49 @@ class TodoView(QWidget):
             empty.setContentsMargins(12, 36, 12, 12)
             self._list_layout.addWidget(empty)
         else:
-            for item in pending:
-                self._add_row(item, palette)
+            for item in today_pending:
+                self._add_row(item, palette, "today")
+
+            if tomorrow_items:
+                arrow = "▾" if self._tomorrow_expanded else "▸"
+                tm_header = QPushButton(
+                    f"{arrow} 明日计划（{len(tomorrow_items)}）· 次日零点自动转入今日",
+                    self._list_widget,
+                )
+                tm_header.setObjectName("tomorrowHeaderBtn")
+                tm_header.setCursor(Qt.PointingHandCursor)
+                tm_header.clicked.connect(self._toggle_tomorrow_section)
+                self._list_layout.addWidget(tm_header)
+
+                if self._tomorrow_expanded:
+                    for item in tomorrow_items:
+                        self._add_row(item, palette, "tomorrow")
 
             if completed:
                 divider = QLabel(f"已完成（{len(completed)}）", self._list_widget)
                 divider.setObjectName("completedDivider")
                 self._list_layout.addWidget(divider)
                 for item in completed:
-                    self._add_row(item, palette)
+                    self._add_row(item, palette, "completed")
 
         clearable = sum(1 for it in completed if not it.reminder.is_recurring())
+        parts = [f"待完成 {len(today_pending)} 项"]
+        if tomorrow_items:
+            parts.append(f"明日 {len(tomorrow_items)} 项")
         if completed:
-            self._status_label.setText(f"待完成 {len(pending)} 项 · 已完成 {len(completed)} 项")
-        else:
-            self._status_label.setText(f"待完成 {len(pending)} 项")
+            parts.append(f"已完成 {len(completed)} 项")
+        self._status_label.setText(" · ".join(parts))
         self._clear_btn.setVisible(clearable > 0)
 
-    def _add_row(self, item: TodoItem, palette: ThemePalette) -> None:
-        row = TodoRowWidget(item, palette, self._list_widget)
+    def _add_row(self, item: TodoItem, palette: ThemePalette, group_key: str) -> None:
+        row = TodoRowWidget(item, palette, group_key, self._list_widget)
         row.toggled.connect(self.item_toggled.emit)
         row.edited.connect(self.item_edited.emit)
         row.reminder_clicked.connect(self.item_reminder_requested.emit)
+        row.progress_clicked.connect(self.item_progress_requested.emit)
+        row.progress_stepped.connect(self.item_progress_stepped.emit)
+        row.progress_ratio_set.connect(self.item_progress_ratio_set.emit)
+        row.move_day_requested.connect(self.item_move_day_requested.emit)
         row.deleted.connect(self.item_deleted.emit)
         row.drag_requested.connect(self._list_widget.begin_pointer_drag)
         self._list_layout.addWidget(row)

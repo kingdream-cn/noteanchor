@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 from typing import List, Optional
 
@@ -31,7 +32,15 @@ from PyQt5.QtWidgets import (
 from noteanchor import APP_DISPLAY_NAME
 from noteanchor.autostart import is_autostart_enabled, set_autostart_enabled
 from noteanchor.icons import app_icon, svg_icon
-from noteanchor.models import AppState, NoteTab, TodoItem, now_iso
+from noteanchor.models import (
+    AppState,
+    NoteTab,
+    ProgressConfig,
+    TodoItem,
+    local_now,
+    now_iso,
+    today_local_str,
+)
 from noteanchor.storage import StateStorage
 from noteanchor.ui.note_view import NoteView
 from noteanchor.ui.reminder_dialog import ReminderDialog
@@ -268,6 +277,10 @@ class MainWindow(QWidget):
         self._todo_view.item_toggled.connect(self._on_toggle_todo)
         self._todo_view.item_edited.connect(self._on_edit_todo)
         self._todo_view.item_reminder_requested.connect(self._on_configure_reminder)
+        self._todo_view.item_progress_requested.connect(self._on_configure_progress)
+        self._todo_view.item_progress_stepped.connect(self._on_step_progress)
+        self._todo_view.item_progress_ratio_set.connect(self._on_set_progress_ratio)
+        self._todo_view.item_move_day_requested.connect(self._on_move_todo_day)
         self._todo_view.item_deleted.connect(self._on_delete_todo)
         self._todo_view.items_reordered.connect(self._on_reorder_todos)
         self._todo_view.clear_completed_requested.connect(self._on_clear_completed)
@@ -729,12 +742,31 @@ class MainWindow(QWidget):
     # ------------------------------------------------------------------
     # Todo & Note content actions
     # ------------------------------------------------------------------
-    def _on_add_todo(self, text: str) -> None:
+    @staticmethod
+    def _tomorrow_ymd() -> str:
+        return (local_now() + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    def _on_add_todo(self, text: str, is_tomorrow: bool = False) -> None:
         tab = self._current_tab()
         if tab.tab_type != "todo":
             return
         ts = now_iso()
-        tab.items.append(TodoItem(text=text, created_at=ts, updated_at=ts))
+        scheduled = self._tomorrow_ymd() if is_tomorrow else None
+        tab.items.append(
+            TodoItem(text=text, scheduled_date=scheduled, created_at=ts, updated_at=ts)
+        )
+        tab.updated_at = ts
+        self._save()
+        self._refresh_all()
+
+    def _on_move_todo_day(self, item_id: str, to_tomorrow: bool) -> None:
+        tab = self._current_tab()
+        item = self._state.find_item(tab.id, item_id)
+        if not item:
+            return
+        ts = now_iso()
+        item.scheduled_date = self._tomorrow_ymd() if to_tomorrow else None
+        item.updated_at = ts
         tab.updated_at = ts
         self._save()
         self._refresh_all()
@@ -757,13 +789,99 @@ class MainWindow(QWidget):
         item.completed_at = ts if completed else None
         if completed:
             item.reminder.snooze_until = None
+            item.scheduled_date = None
+            if item.progress.enabled:
+                item.progress.current = item.progress.normalized_target()
+                item.progress.last_updated_date = today_local_str()
             self._state.record_completion(tab, item)
         else:
             self._state.unrecord_completion(item.id)
+            if item.progress.enabled and item.progress.is_complete():
+                item.progress.current = max(
+                    0, item.progress.normalized_target() - item.progress.step_delta()
+                )
+                item.progress.last_updated_date = today_local_str()
+                self._state.record_progress_update(tab, item)
         item.updated_at = ts
         tab.updated_at = ts
         self._save()
         self._refresh_all()
+
+    def _apply_progress_update(
+        self, tab: NoteTab, item: TodoItem, new_progress: ProgressConfig
+    ) -> None:
+        ts = now_iso()
+        item.progress = new_progress
+        if new_progress.enabled:
+            self._state.record_progress_update(tab, item)
+            if new_progress.is_complete() and not item.completed:
+                item.completed = True
+                item.completed_at = ts
+                item.reminder.snooze_until = None
+                item.scheduled_date = None
+                self._state.record_completion(tab, item)
+            elif not new_progress.is_complete() and item.completed:
+                item.completed = False
+                item.completed_at = None
+                self._state.unrecord_completion(item.id)
+        item.updated_at = ts
+        tab.updated_at = ts
+        self._save()
+        self._refresh_all()
+
+    def _on_configure_progress(self, item_id: str) -> None:
+        tab = self._current_tab()
+        item = self._state.find_item(tab.id, item_id)
+        if not item:
+            return
+        from noteanchor.ui.progress_dialog import ProgressDialog
+
+        dlg = ProgressDialog(item.text, item.progress, self)
+        if dlg.exec_() == dlg.Accepted and dlg.result_config() is not None:
+            self._apply_progress_update(tab, item, dlg.result_config())
+
+    def _on_step_progress(self, item_id: str, direction: int) -> None:
+        tab = self._current_tab()
+        item = self._state.find_item(tab.id, item_id)
+        if not item or not item.progress.enabled:
+            return
+        p = item.progress
+        target = p.normalized_target()
+        next_val = max(0, min(target, p.normalized_current() + direction * p.step_delta()))
+        if next_val == p.normalized_current():
+            return
+        updated = ProgressConfig(
+            enabled=True,
+            mode=p.mode,
+            current=next_val,
+            target=target,
+            unit=p.unit,
+            last_updated_date=today_local_str(),
+        )
+        self._apply_progress_update(tab, item, updated)
+
+    def _on_set_progress_ratio(self, item_id: str, ratio: float) -> None:
+        tab = self._current_tab()
+        item = self._state.find_item(tab.id, item_id)
+        if not item or not item.progress.enabled:
+            return
+        p = item.progress
+        target = p.normalized_target()
+        if p.mode == "percent":
+            next_val = max(0, min(100, int(round(ratio * 20)) * 5))
+        else:
+            next_val = max(0, min(target, int(round(ratio * target))))
+        if next_val == p.normalized_current():
+            return
+        updated = ProgressConfig(
+            enabled=True,
+            mode=p.mode,
+            current=next_val,
+            target=target,
+            unit=p.unit,
+            last_updated_date=today_local_str(),
+        )
+        self._apply_progress_update(tab, item, updated)
 
     def _on_edit_todo(self, item_id: str, new_text: str) -> None:
         tab = self._current_tab()
@@ -783,7 +901,9 @@ class MainWindow(QWidget):
         item = self._state.find_item(tab.id, item_id)
         if not item:
             return
-        dlg = ReminderDialog(item.text, item.reminder, self)
+        dlg = ReminderDialog(
+            item.text, item.reminder, self, default_date_ymd=item.scheduled_date
+        )
         if dlg.exec_() == dlg.Accepted and dlg.result_config() is not None:
             item.reminder = dlg.result_config()
             ts = now_iso()

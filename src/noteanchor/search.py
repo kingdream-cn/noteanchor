@@ -84,9 +84,22 @@ def search_workspace(
                         pass
 
                 if needle:
-                    haystack = f"{item.text} {tab.title} {rem_badge}".lower()
+                    extra_tags = []
+                    if item.is_scheduled_future():
+                        extra_tags.append("明日计划")
+                    if item.progress.enabled:
+                        extra_tags.append(item.progress.compact_label())
+                    haystack = f"{item.text} {tab.title} {rem_badge} {' '.join(extra_tags)}".lower()
                     if needle not in haystack:
                         continue
+
+                snippet_bits = []
+                if item.is_scheduled_future() and item.scheduled_date:
+                    parts = item.scheduled_date.split("-")
+                    md = f"{parts[1]}-{parts[2]}" if len(parts) == 3 else item.scheduled_date
+                    snippet_bits.append(f"明日计划 {md}")
+                if item.progress.enabled:
+                    snippet_bits.append(f"进度 {item.progress.compact_label()}")
 
                 trig = next_trigger_for_item(item, current)
                 next_dt = trig[0] if trig is not None else None
@@ -98,6 +111,7 @@ def search_workspace(
                         tab_color=tab.color,
                         item_id=item.id,
                         title_text=item.text,
+                        snippet=" · ".join(snippet_bits),
                         completed=item.completed,
                         reminder_badge=rem_badge,
                         overdue=is_item_overdue(item, current),

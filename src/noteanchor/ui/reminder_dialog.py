@@ -36,6 +36,8 @@ class ReminderDialog(QDialog):
         task_text: str,
         config: ReminderConfig,
         parent: Optional[QWidget] = None,
+        *,
+        default_date_ymd: Optional[str] = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("设置任务提醒")
@@ -86,9 +88,10 @@ class ReminderDialog(QDialog):
         self._date_edit = QDateEdit(self._date_row_widget)
         self._date_edit.setCalendarPopup(True)
         self._date_edit.setDisplayFormat("yyyy-MM-dd")
-        if config.date_ymd:
+        initial_date = config.date_ymd or default_date_ymd
+        if initial_date:
             try:
-                y, m, d = (int(x) for x in config.date_ymd.split("-"))
+                y, m, d = (int(x) for x in initial_date.split("-"))
                 self._date_edit.setDate(QDate(y, m, d))
             except ValueError:
                 self._date_edit.setDate(QDate(now.year, now.month, now.day))
