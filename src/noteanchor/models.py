@@ -369,12 +369,96 @@ class AppSettings:
 
 
 @dataclass
+class DailyCompletionRecord:
+    item_id: str
+    tab_id: str
+    tab_title: str
+    text: str
+    completed_at: str = field(default_factory=now_iso)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "item_id": self.item_id,
+            "tab_id": self.tab_id,
+            "tab_title": self.tab_title,
+            "text": self.text,
+            "completed_at": self.completed_at,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> "DailyCompletionRecord":
+        if not isinstance(raw, dict):
+            raise ValueError("DailyCompletionRecord must be a dict")
+        item_id = raw.get("item_id")
+        if not isinstance(item_id, str) or not item_id.strip():
+            raise ValueError("DailyCompletionRecord.item_id must be a non-empty string")
+        text = raw.get("text")
+        if not isinstance(text, str):
+            raise ValueError("DailyCompletionRecord.text must be a string")
+        tab_id = raw.get("tab_id") if isinstance(raw.get("tab_id"), str) else ""
+        tab_title = raw.get("tab_title") if isinstance(raw.get("tab_title"), str) else ""
+        completed_at = raw.get("completed_at") if isinstance(raw.get("completed_at"), str) else now_iso()
+        return cls(
+            item_id=item_id,
+            tab_id=tab_id,
+            tab_title=tab_title,
+            text=text,
+            completed_at=completed_at,
+        )
+
+
+@dataclass
+class DailyLog:
+    date_ymd: str
+    completed: List[DailyCompletionRecord] = field(default_factory=list)
+    custom_draft: Optional[str] = None
+    draft_synced_item_ids: List[str] = field(default_factory=list)
+    updated_at: str = field(default_factory=now_iso)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "date_ymd": self.date_ymd,
+            "completed": [rec.to_dict() for rec in self.completed],
+            "custom_draft": self.custom_draft,
+            "draft_synced_item_ids": list(self.draft_synced_item_ids),
+            "updated_at": self.updated_at,
+        }
+
+    @classmethod
+    def from_dict(cls, date_key: str, raw: Any) -> "DailyLog":
+        if not isinstance(raw, dict):
+            raise ValueError("DailyLog must be a dict")
+        date_ymd = _validate_ymd(raw.get("date_ymd") or date_key) or date_key
+        raw_completed = raw.get("completed", [])
+        if not isinstance(raw_completed, list):
+            raise ValueError("DailyLog.completed must be a list")
+        completed = [DailyCompletionRecord.from_dict(x) for x in raw_completed]
+        custom_draft = raw.get("custom_draft")
+        if custom_draft is not None and not isinstance(custom_draft, str):
+            raise ValueError("DailyLog.custom_draft must be string or None")
+        raw_synced = raw.get("draft_synced_item_ids", [])
+        if not isinstance(raw_synced, list) or any(not isinstance(x, str) for x in raw_synced):
+            raise ValueError("DailyLog.draft_synced_item_ids must be a list of strings")
+        updated_at = raw.get("updated_at") if isinstance(raw.get("updated_at"), str) else now_iso()
+        return cls(
+            date_ymd=date_ymd,
+            completed=completed,
+            custom_draft=custom_draft,
+            draft_synced_item_ids=list(raw_synced),
+            updated_at=updated_at,
+        )
+
+
+@dataclass
 class AppState:
     schema_version: int = SCHEMA_VERSION
     last_reset_date: str = field(default_factory=today_local_str)
     settings: AppSettings = field(default_factory=AppSettings)
     tabs: List[NoteTab] = field(default_factory=list)
+    daily_logs: Dict[str, DailyLog] = field(default_factory=dict)
     updated_at: str = field(default_factory=now_iso)
+
+    MAX_DAILY_LOG_DAYS = 90
 
     def active_tabs(self) -> List[NoteTab]:
         return [t for t in self.tabs if t.deleted_at is None]
@@ -418,12 +502,114 @@ class AppState:
                 return item
         return None
 
+    def _prune_daily_logs(self) -> None:
+        if len(self.daily_logs) <= self.MAX_DAILY_LOG_DAYS:
+            return
+        keep_keys = set(sorted(self.daily_logs.keys(), reverse=True)[: self.MAX_DAILY_LOG_DAYS])
+        for key in list(self.daily_logs.keys()):
+            if key not in keep_keys:
+                self.daily_logs.pop(key, None)
+
+    def ensure_daily_log(self, date_ymd: str, now: Optional[datetime] = None) -> DailyLog:
+        log = self.daily_logs.get(date_ymd)
+        if log is None:
+            log = DailyLog(date_ymd=date_ymd, updated_at=now_iso(now))
+            self.daily_logs[date_ymd] = log
+            self._prune_daily_logs()
+        return log
+
+    def record_completion(
+        self, tab: NoteTab, item: TodoItem, now: Optional[datetime] = None
+    ) -> None:
+        """Record a completed task into today's local daily log (deduped by item_id)."""
+        date_ymd = today_local_str(now)
+        ts = now_iso(now)
+        log = self.ensure_daily_log(date_ymd, now)
+        for rec in log.completed:
+            if rec.item_id == item.id:
+                rec.tab_id = tab.id
+                rec.tab_title = tab.title
+                rec.text = item.text
+                rec.completed_at = item.completed_at or ts
+                log.updated_at = ts
+                return
+        log.completed.append(
+            DailyCompletionRecord(
+                item_id=item.id,
+                tab_id=tab.id,
+                tab_title=tab.title,
+                text=item.text,
+                completed_at=item.completed_at or ts,
+            )
+        )
+        log.updated_at = ts
+
+    def unrecord_completion(self, item_id: str, now: Optional[datetime] = None) -> None:
+        """Remove an item from today's daily log when user unchecks it."""
+        date_ymd = today_local_str(now)
+        log = self.daily_logs.get(date_ymd)
+        if log is None:
+            return
+        before = len(log.completed)
+        log.completed = [rec for rec in log.completed if rec.item_id != item_id]
+        if len(log.completed) != before:
+            log.updated_at = now_iso(now)
+
+    def update_logged_item_text(
+        self, item_id: str, new_text: str, now: Optional[datetime] = None
+    ) -> None:
+        date_ymd = today_local_str(now)
+        log = self.daily_logs.get(date_ymd)
+        if log is None:
+            return
+        for rec in log.completed:
+            if rec.item_id == item_id:
+                rec.text = new_text
+                log.updated_at = now_iso(now)
+                break
+
+    def update_logged_tab_title(
+        self, tab_id: str, new_title: str, now: Optional[datetime] = None
+    ) -> None:
+        date_ymd = today_local_str(now)
+        log = self.daily_logs.get(date_ymd)
+        if log is None:
+            return
+        changed = False
+        for rec in log.completed:
+            if rec.tab_id == tab_id:
+                rec.tab_title = new_title
+                changed = True
+        if changed:
+            log.updated_at = now_iso(now)
+
+    def backfill_today_completions(self, now: Optional[datetime] = None) -> bool:
+        """Ensure tasks already checked today (e.g. before upgrading to v0.3.0) are logged."""
+        today = today_local_str(now)
+        changed = False
+        for tab in self.active_tabs():
+            if tab.tab_type != "todo":
+                continue
+            for item in tab.active_items():
+                if not item.completed:
+                    continue
+                stamp = item.completed_at or item.updated_at or ""
+                if not stamp.startswith(today):
+                    continue
+                log = self.daily_logs.get(today)
+                if log is not None and any(r.item_id == item.id for r in log.completed):
+                    continue
+                self.record_completion(tab, item, now)
+                changed = True
+        return changed
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "schema_version": int(self.schema_version),
             "last_reset_date": self.last_reset_date,
             "settings": self.settings.to_dict(),
             "tabs": [tab.to_dict() for tab in self.tabs],
+            "daily_logs": {k: v.to_dict() for k, v in sorted(self.daily_logs.items())},
             "updated_at": self.updated_at,
         }
 
@@ -444,6 +630,17 @@ class AppState:
             raise ValueError("tabs must be a list")
         tabs = [NoteTab.from_dict(t) for t in raw_tabs]
         settings = AppSettings.from_dict(raw.get("settings"))
+        raw_logs = raw.get("daily_logs", {})
+        if raw_logs is None:
+            raw_logs = {}
+        if not isinstance(raw_logs, dict):
+            raise ValueError("daily_logs must be a dict")
+        daily_logs: Dict[str, DailyLog] = {}
+        for day_key, log_raw in raw_logs.items():
+            if not isinstance(day_key, str):
+                raise ValueError("daily_logs key must be string")
+            _validate_ymd(day_key)
+            daily_logs[day_key] = DailyLog.from_dict(day_key, log_raw)
         updated_at = raw.get("updated_at") or now_iso()
         if not isinstance(updated_at, str):
             raise ValueError("updated_at must be a string")
@@ -452,6 +649,7 @@ class AppState:
             last_reset_date=last_reset_date,
             settings=settings,
             tabs=tabs,
+            daily_logs=daily_logs,
             updated_at=updated_at,
         )
         active = state.active_tabs()

@@ -86,6 +86,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     storage = StateStorage(data_dir=args.data_dir)
     load_res = storage.load()
+    if load_res.state.backfill_today_completions():
+        storage.save(load_res.state, create_backup=False)
     startup_notice: Optional[str] = None
     if load_res.recovered_from is not None:
         startup_notice = (
@@ -113,14 +115,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         tray.update_summary(summary.tooltip_text, summary.menu_label)
 
     def _complete_from_alert(tab_id: str, item_id: str) -> None:
+        tab = window.state.find_tab(tab_id)
         item = window.state.find_item(tab_id, item_id)
-        if not item:
+        if not tab or not item:
             return
         ts = now_iso()
         item.completed = True
         item.completed_at = ts
         item.reminder.snooze_until = None
         item.updated_at = ts
+        window.state.record_completion(tab, item)
         storage.save(window.state)
         window.refresh_external_update()
         _sync_tray()
@@ -175,6 +179,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     tray.toggle_requested.connect(window.toggle_visibility)
     tray.quick_todo_requested.connect(window.focus_quick_entry)
     tray.search_requested.connect(lambda: window.open_search("all", bring_to_front=True))
+    tray.summary_requested.connect(window.open_summary)
     tray.mode_selected.connect(lambda mode: window.apply_window_mode(mode))
     tray.autostart_toggled.connect(window.set_autostart)
     tray.sound_toggled.connect(window.set_sound_enabled)

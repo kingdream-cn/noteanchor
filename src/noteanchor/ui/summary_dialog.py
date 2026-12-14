@@ -1,0 +1,567 @@
+"""Standalone lazy-loaded Daily & Weekly Summary dialog for NoteAnchor."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Callable, List, Optional
+
+from PyQt5.QtCore import QSize, Qt, QTimer
+from PyQt5.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from noteanchor.icons import app_icon, svg_icon
+from noteanchor.models import (
+    AppState,
+    DailyCompletionRecord,
+    local_now,
+    now_iso,
+    today_local_str,
+)
+from noteanchor.summary import (
+    append_new_completions_to_draft,
+    build_daily_summary,
+    build_weekly_summary,
+    find_unsynced_completions,
+    get_day_completed_records,
+    parse_ymd,
+)
+
+
+class SummaryDialog(QDialog):
+    """Comfortable daily/weekly summary preview, draft editor, and 1-click copy dialog."""
+
+    def __init__(
+        self,
+        get_state: Callable[[], AppState],
+        save_state: Callable[[], None],
+        current_tab_id: Optional[str] = None,
+        current_tab_title: str = "",
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._get_state = get_state
+        self._save_state = save_state
+        self._current_tab_id = current_tab_id
+        self._current_tab_title = current_tab_title
+
+        self._period_mode = "daily"  # "daily" or "weekly"
+        self._format_mode = "markdown"  # "markdown" or "plain"
+        self._anchor_ymd = today_local_str()
+        self._loading = False
+        self._unsynced_records: List[DailyCompletionRecord] = []
+        self._last_generated_ids: List[str] = []
+
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(400)
+        self._save_timer.timeout.connect(self._persist_custom_draft)
+
+        self._copy_reset_timer = QTimer(self)
+        self._copy_reset_timer.setSingleShot(True)
+        self._copy_reset_timer.setInterval(2000)
+        self._copy_reset_timer.timeout.connect(self._reset_copy_btn_label)
+
+        self.setWindowTitle("NoteAnchor 锚记 · 每日 / 每周总结")
+        self.setWindowIcon(app_icon(64))
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
+        self.resize(500, 560)
+        self.setMinimumSize(420, 440)
+
+        self._build_ui()
+        self._apply_styles()
+        self._load_view()
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
+
+        # Row 1: Daily/Weekly segmented switch + Date navigation
+        top_row = QHBoxLayout()
+        top_row.setSpacing(6)
+
+        self._btn_daily = QPushButton("每日总结", self)
+        self._btn_daily.setCheckable(True)
+        self._btn_daily.setChecked(True)
+        self._btn_daily.setCursor(Qt.PointingHandCursor)
+        self._btn_daily.setProperty("class", "segBtn")
+        self._btn_daily.clicked.connect(lambda: self._set_period_mode("daily"))
+        top_row.addWidget(self._btn_daily)
+
+        self._btn_weekly = QPushButton("本周汇总", self)
+        self._btn_weekly.setCheckable(True)
+        self._btn_weekly.setCursor(Qt.PointingHandCursor)
+        self._btn_weekly.setProperty("class", "segBtn")
+        self._btn_weekly.clicked.connect(lambda: self._set_period_mode("weekly"))
+        top_row.addWidget(self._btn_weekly)
+
+        top_row.addStretch(1)
+
+        self._prev_btn = QToolButton(self)
+        self._prev_btn.setText("‹")
+        self._prev_btn.setFixedSize(28, 28)
+        self._prev_btn.setCursor(Qt.PointingHandCursor)
+        self._prev_btn.setToolTip("前一天 / 上一周")
+        self._prev_btn.setProperty("class", "navBtn")
+        self._prev_btn.clicked.connect(lambda: self._shift_date(-1))
+        top_row.addWidget(self._prev_btn)
+
+        self._date_label = QLabel("", self)
+        self._date_label.setObjectName("dateRangeLabel")
+        self._date_label.setAlignment(Qt.AlignCenter)
+        self._date_label.setMinimumWidth(132)
+        top_row.addWidget(self._date_label)
+
+        self._next_btn = QToolButton(self)
+        self._next_btn.setText("›")
+        self._next_btn.setFixedSize(28, 28)
+        self._next_btn.setCursor(Qt.PointingHandCursor)
+        self._next_btn.setToolTip("后一天 / 下一周")
+        self._next_btn.setProperty("class", "navBtn")
+        self._next_btn.clicked.connect(lambda: self._shift_date(1))
+        top_row.addWidget(self._next_btn)
+
+        self._today_btn = QPushButton("今天", self)
+        self._today_btn.setCursor(Qt.PointingHandCursor)
+        self._today_btn.setProperty("class", "ghostBtn")
+        self._today_btn.clicked.connect(self._jump_today)
+        top_row.addWidget(self._today_btn)
+
+        root.addLayout(top_row)
+
+        # Row 2: Format toggle + Scope + Include pending
+        opt_row = QHBoxLayout()
+        opt_row.setSpacing(8)
+
+        self._fmt_combo = QComboBox(self)
+        self._fmt_combo.addItem("Markdown 日报骨架", "markdown")
+        self._fmt_combo.addItem("极简一段话", "plain")
+        self._fmt_combo.currentIndexChanged.connect(self._on_format_or_filter_changed)
+        opt_row.addWidget(self._fmt_combo)
+
+        self._scope_combo = QComboBox(self)
+        self._scope_combo.addItem("全部待办标签", "")
+        if self._current_tab_id and self._current_tab_title:
+            self._scope_combo.addItem(f"仅：{self._current_tab_title}", self._current_tab_id)
+        self._scope_combo.currentIndexChanged.connect(self._on_format_or_filter_changed)
+        opt_row.addWidget(self._scope_combo)
+
+        self._pending_chk = QCheckBox("含明日待续", self)
+        self._pending_chk.setChecked(True)
+        self._pending_chk.toggled.connect(self._on_format_or_filter_changed)
+        opt_row.addWidget(self._pending_chk)
+        opt_row.addStretch(1)
+
+        root.addLayout(opt_row)
+
+        # Optional banner for unsynced newly completed tasks while editing a saved draft
+        self._sync_banner = QFrame(self)
+        self._sync_banner.setObjectName("syncBanner")
+        sb_layout = QHBoxLayout(self._sync_banner)
+        sb_layout.setContentsMargins(10, 6, 8, 6)
+        sb_layout.setSpacing(6)
+
+        self._sync_label = QLabel("", self._sync_banner)
+        self._sync_label.setObjectName("syncBannerText")
+        sb_layout.addWidget(self._sync_label, 1)
+
+        self._append_btn = QPushButton("追加新完成项", self._sync_banner)
+        self._append_btn.setCursor(Qt.PointingHandCursor)
+        self._append_btn.setProperty("class", "accentChipBtn")
+        self._append_btn.clicked.connect(self._on_append_unsynced)
+        sb_layout.addWidget(self._append_btn)
+
+        self._sync_banner.hide()
+        root.addWidget(self._sync_banner)
+
+        # Editable summary editor
+        self._editor = QPlainTextEdit(self)
+        self._editor.setObjectName("summaryEditor")
+        self._editor.setPlaceholderText("可在此直接修改、拓展每日进展细节，写完点击右下角「一键复制」...")
+        self._editor.textChanged.connect(self._on_editor_text_changed)
+        root.addWidget(self._editor, 1)
+
+        # Bottom footer + actions
+        bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(8)
+
+        self._status_label = QLabel("", self)
+        self._status_label.setObjectName("summaryStatus")
+        bottom_row.addWidget(self._status_label, 1)
+
+        self._regen_btn = QPushButton("重新汇总", self)
+        self._regen_btn.setIcon(svg_icon("refresh", "#475569", 14))
+        self._regen_btn.setIconSize(QSize(14, 14))
+        self._regen_btn.setCursor(Qt.PointingHandCursor)
+        self._regen_btn.setToolTip("根据最新完成记录重新生成模板（会覆盖当前框内文字）")
+        self._regen_btn.setProperty("class", "ghostBtn")
+        self._regen_btn.clicked.connect(self._on_regenerate)
+        bottom_row.addWidget(self._regen_btn)
+
+        self._export_btn = QPushButton("导出 .md", self)
+        self._export_btn.setCursor(Qt.PointingHandCursor)
+        self._export_btn.setProperty("class", "ghostBtn")
+        self._export_btn.clicked.connect(self._on_export_md)
+        bottom_row.addWidget(self._export_btn)
+
+        self._copy_btn = QPushButton("一键复制", self)
+        self._copy_btn.setIcon(svg_icon("copy", "#FFFFFF", 14))
+        self._copy_btn.setIconSize(QSize(14, 14))
+        self._copy_btn.setCursor(Qt.PointingHandCursor)
+        self._copy_btn.setObjectName("copyPrimaryBtn")
+        self._copy_btn.clicked.connect(self._on_copy)
+        bottom_row.addWidget(self._copy_btn)
+
+        root.addLayout(bottom_row)
+
+    def _apply_styles(self) -> None:
+        self.setStyleSheet(
+            """
+            QDialog {
+                background-color: #F8FAFC;
+                color: #1E293B;
+            }
+            QPushButton.segBtn {
+                background-color: #E2E8F0;
+                color: #475569;
+                border: none;
+                border-radius: 7px;
+                padding: 5px 12px;
+                font-size: 13px;
+                font-weight: 500;
+            }
+            QPushButton.segBtn:checked {
+                background-color: #4F7DF3;
+                color: #FFFFFF;
+                font-weight: 600;
+            }
+            QToolButton.navBtn {
+                background-color: #FFFFFF;
+                border: 1px solid #CBD5E1;
+                border-radius: 6px;
+                font-size: 15px;
+                font-weight: 600;
+                color: #334155;
+            }
+            QToolButton.navBtn:hover {
+                border-color: #4F7DF3;
+                color: #4F7DF3;
+            }
+            QToolButton.navBtn:disabled {
+                color: #CBD5E1;
+                background-color: #F1F5F9;
+            }
+            QLabel#dateRangeLabel {
+                font-size: 13px;
+                font-weight: 600;
+                color: #1E293B;
+            }
+            QPushButton.ghostBtn {
+                background-color: #FFFFFF;
+                border: 1px solid #CBD5E1;
+                border-radius: 7px;
+                padding: 5px 10px;
+                font-size: 12px;
+                color: #334155;
+            }
+            QPushButton.ghostBtn:hover {
+                border-color: #4F7DF3;
+                color: #4F7DF3;
+            }
+            QComboBox {
+                background-color: #FFFFFF;
+                border: 1px solid #CBD5E1;
+                border-radius: 6px;
+                padding: 4px 8px;
+                font-size: 12px;
+                color: #334155;
+            }
+            QCheckBox {
+                font-size: 12px;
+                color: #475569;
+            }
+            QFrame#syncBanner {
+                background-color: #EFF6FF;
+                border: 1px solid #BFDBFE;
+                border-radius: 8px;
+            }
+            QLabel#syncBannerText {
+                color: #1D4ED8;
+                font-size: 12px;
+                font-weight: 500;
+            }
+            QPushButton.accentChipBtn {
+                background-color: #4F7DF3;
+                color: #FFFFFF;
+                border: none;
+                border-radius: 6px;
+                padding: 4px 10px;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            QPushButton.accentChipBtn:hover {
+                background-color: #3B6AE0;
+            }
+            QPlainTextEdit#summaryEditor {
+                background-color: #FFFFFF;
+                color: #1E293B;
+                border: 1px solid #CBD5E1;
+                border-radius: 10px;
+                padding: 12px;
+                font-size: 13px;
+                selection-background-color: #4F7DF3;
+                selection-color: #FFFFFF;
+            }
+            QPlainTextEdit#summaryEditor:focus {
+                border-color: #4F7DF3;
+            }
+            QLabel#summaryStatus {
+                color: #64748B;
+                font-size: 12px;
+            }
+            QPushButton#copyPrimaryBtn {
+                background-color: #4F7DF3;
+                color: #FFFFFF;
+                border: none;
+                border-radius: 7px;
+                padding: 6px 14px;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            QPushButton#copyPrimaryBtn:hover {
+                background-color: #3B6AE0;
+            }
+            """
+        )
+
+    def _scope_tab_id(self) -> Optional[str]:
+        val = self._scope_combo.currentData()
+        return val if val else None
+
+    def _set_period_mode(self, mode: str) -> None:
+        self._flush_pending_save()
+        self._period_mode = mode
+        self._btn_daily.setChecked(mode == "daily")
+        self._btn_weekly.setChecked(mode == "weekly")
+        self._load_view()
+
+    def _shift_date(self, step: int) -> None:
+        self._flush_pending_save()
+        cur = parse_ymd(self._anchor_ymd)
+        delta_days = step * (7 if self._period_mode == "weekly" else 1)
+        target = cur + timedelta(days=delta_days)
+        today_d = parse_ymd(today_local_str())
+        if target > today_d:
+            target = today_d
+        self._anchor_ymd = target.strftime("%Y-%m-%d")
+        self._load_view()
+
+    def _jump_today(self) -> None:
+        self._flush_pending_save()
+        self._anchor_ymd = today_local_str()
+        self._load_view()
+
+    def _on_format_or_filter_changed(self) -> None:
+        self._format_mode = self._fmt_combo.currentData() or "markdown"
+        # When user explicitly toggles format/scope/pending, regenerate live preview.
+        self._load_view(force_regenerate=True)
+
+    def _load_view(self, *, force_regenerate: bool = False) -> None:
+        self._save_timer.stop()
+        state = self._get_state()
+        now = local_now()
+        today_str = today_local_str(now)
+        scope_tab = self._scope_tab_id()
+        include_pending = self._pending_chk.isChecked()
+
+        self._next_btn.setEnabled(self._anchor_ymd < today_str)
+        self._today_btn.setEnabled(self._anchor_ymd != today_str)
+
+        if self._period_mode == "daily":
+            draft = build_daily_summary(
+                state,
+                self._anchor_ymd,
+                format_mode=self._format_mode,
+                scope_tab_id=scope_tab,
+                include_pending=include_pending,
+                now=now,
+            )
+            self._date_label.setText(draft.header_label)
+            self._last_generated_ids = list(draft.completed_ids)
+
+            log = state.daily_logs.get(self._anchor_ymd)
+            has_saved_draft = (
+                not force_regenerate
+                and scope_tab is None
+                and log is not None
+                and bool(log.custom_draft)
+            )
+            self._loading = True
+            try:
+                if has_saved_draft and log is not None and log.custom_draft is not None:
+                    self._editor.setPlainText(log.custom_draft)
+                    day_records = get_day_completed_records(state, self._anchor_ymd, now=now)
+                    unsynced = find_unsynced_completions(day_records, log.draft_synced_item_ids)
+                    self._unsynced_records = unsynced
+                    if unsynced:
+                        self._sync_label.setText(f"检测到新增 {len(unsynced)} 项已完成任务尚未加入草稿")
+                        self._sync_banner.show()
+                    else:
+                        self._sync_banner.hide()
+                    self._status_label.setText(
+                        f"已完成 {draft.completed_count} 项 · 已载入保存草稿"
+                    )
+                else:
+                    self._editor.setPlainText(draft.text)
+                    self._unsynced_records = []
+                    self._sync_banner.hide()
+                    self._status_label.setText(
+                        f"已完成 {draft.completed_count} 项"
+                        + (f" · 待续 {draft.pending_count} 项" if draft.pending_count else "")
+                    )
+            finally:
+                self._loading = False
+        else:
+            draft = build_weekly_summary(
+                state,
+                self._anchor_ymd,
+                format_mode=self._format_mode,
+                scope_tab_id=scope_tab,
+                include_pending=include_pending,
+                now=now,
+            )
+            self._date_label.setText(draft.header_label)
+            self._last_generated_ids = list(draft.completed_ids)
+            self._unsynced_records = []
+            self._sync_banner.hide()
+            self._loading = True
+            try:
+                self._editor.setPlainText(draft.text)
+            finally:
+                self._loading = False
+            self._status_label.setText(
+                f"本周累计完成 {draft.completed_count} 项"
+                + (f" · 待续 {draft.pending_count} 项" if draft.pending_count else "")
+            )
+
+    def _on_editor_text_changed(self) -> None:
+        if self._loading or self._period_mode != "daily":
+            return
+        if self._scope_tab_id() is not None:
+            return
+        self._status_label.setText("草稿编辑中...")
+        self._save_timer.start()
+
+    def _persist_custom_draft(self) -> None:
+        if self._period_mode != "daily" or self._scope_tab_id() is not None:
+            return
+        state = self._get_state()
+        now = local_now()
+        log = state.ensure_daily_log(self._anchor_ymd, now)
+        text = self._editor.toPlainText()
+        log.custom_draft = text if text.strip() else None
+        # Record all completed items currently known for this day as synced if draft was created fresh.
+        if not log.draft_synced_item_ids and self._last_generated_ids:
+            log.draft_synced_item_ids = list(self._last_generated_ids)
+        log.updated_at = now_iso(now)
+        self._save_state()
+        self._status_label.setText(f"草稿已自动保存 {now.strftime('%H:%M')}")
+
+    def _flush_pending_save(self) -> None:
+        if self._save_timer.isActive():
+            self._save_timer.stop()
+            self._persist_custom_draft()
+
+    def _on_append_unsynced(self) -> None:
+        if not self._unsynced_records:
+            self._sync_banner.hide()
+            return
+        merged = append_new_completions_to_draft(
+            self._editor.toPlainText(),
+            self._unsynced_records,
+            format_mode=self._format_mode,
+        )
+        state = self._get_state()
+        now = local_now()
+        log = state.ensure_daily_log(self._anchor_ymd, now)
+        merged_ids = list(
+            dict.fromkeys(log.draft_synced_item_ids + [r.item_id for r in self._unsynced_records])
+        )
+        log.draft_synced_item_ids = merged_ids
+        log.custom_draft = merged
+        log.updated_at = now_iso(now)
+        self._unsynced_records = []
+        self._sync_banner.hide()
+
+        self._loading = True
+        try:
+            self._editor.setPlainText(merged)
+        finally:
+            self._loading = False
+        self._save_state()
+        self._status_label.setText(f"已追加新完成项并保存 {now.strftime('%H:%M')}")
+
+    def _on_regenerate(self) -> None:
+        if self._period_mode == "daily":
+            state = self._get_state()
+            log = state.daily_logs.get(self._anchor_ymd)
+            if log is not None and log.custom_draft:
+                reply = QMessageBox.question(
+                    self,
+                    "重新汇总当日总结",
+                    "将根据最新完成任务重新生成总结模板，会覆盖当前已编辑的草稿，确定继续吗？",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                if reply != QMessageBox.Yes:
+                    return
+                log.custom_draft = None
+                log.draft_synced_item_ids = []
+                self._save_state()
+        self._load_view(force_regenerate=True)
+
+    def _on_copy(self) -> None:
+        self._flush_pending_save()
+        text = self._editor.toPlainText().strip()
+        if not text:
+            return
+        QApplication.clipboard().setText(text)
+        self._copy_btn.setText("✓ 已复制")
+        self._copy_reset_timer.start()
+
+    def _reset_copy_btn_label(self) -> None:
+        self._copy_btn.setText("一键复制")
+
+    def _on_export_md(self) -> None:
+        self._flush_pending_save()
+        prefix = "weekly" if self._period_mode == "weekly" else "daily"
+        default_path = str(Path.home() / f"noteanchor-{prefix}-{self._anchor_ymd}.md")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出 Markdown 总结", default_path, "Markdown 文件 (*.md);;文本文件 (*.txt)"
+        )
+        if not path:
+            return
+        try:
+            Path(path).write_text(self._editor.toPlainText() + "\n", encoding="utf-8")
+            self._status_label.setText(f"已导出：{Path(path).name}")
+        except OSError as exc:
+            QMessageBox.warning(self, "导出失败", f"无法写入文件：\n{exc}")
+
+    def closeEvent(self, event) -> None:
+        self._flush_pending_save()
+        super().closeEvent(event)

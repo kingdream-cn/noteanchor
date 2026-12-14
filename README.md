@@ -4,9 +4,9 @@
 
 # NoteAnchor 锚记
 
-**轻量级 Ubuntu 桌面便签与每日任务提醒工具（v0.2.0 第二代）**
+**轻量级 Ubuntu 桌面便签与每日任务提醒工具（v0.3.0）**
 
-把每日待办、循环提醒、全局快搜和随手备忘牢牢锚定在你的 Linux 桌面上
+把每日待办、循环提醒、每日/每周总结和随手备忘牢牢锚定在你的 Linux 桌面上
 
 [![Release](https://img.shields.io/github/v/release/kingdream-cn/noteanchor?color=4F7DF3&label=Release)](https://github.com/kingdream-cn/noteanchor/releases/latest)
 [![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04-E95420?logo=ubuntu&logoColor=white)](#-快速安装与升级)
@@ -15,7 +15,7 @@
 [![CI](https://github.com/kingdream-cn/noteanchor/actions/workflows/build-deb.yml/badge.svg)](https://github.com/kingdream-cn/noteanchor/actions/workflows/build-deb.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[项目概述](#-项目概述) · [v0.2.0 新特性](#-v020-第二代升级亮点) · [项目截图](#-项目截图) · [快捷操作](#-快捷操作速查) · [实测指标](#-实测指标) · [快速安装](#-快速安装与升级) · [本地开发](#-本地开发与发版)
+[项目概述](#-项目概述) · [v0.3.0 新特性](#-v030-每日每周总结) · [项目截图](#-项目截图) · [快捷操作](#-快捷操作速查) · [实测指标](#-实测指标) · [快速安装](#-快速安装与升级) · [本地开发](#-本地开发与发版)
 
 </div>
 
@@ -33,20 +33,21 @@
 
 ---
 
-## 🆕 v0.2.0 第二代升级亮点
+## 🆕 v0.3.0 每日/每周总结
 
-相比初代 v0.1.x，**v0.2.0** 重点补齐了日常高频交互与防误操作体验：
+针对每天写日报、每周写周报的高频痛点，**v0.3.0** 新增纯本地零联网的 **「每日 / 每周总结」（`Ctrl+D`）**：
 
-- **↩️ 误删 5 秒撤销悬浮条**：删除单条待办或批量「清理已完成」后，底部弹出 5 秒深色提示条，手滑误删可一键无损恢复。
-- **🗂️ 左侧标签页直拖排序 + 滚轮切页**：无需反复右键“上移/下移”，按住左侧彩色标签即可上下拖动排顺序，悬停滚动鼠标滚轮直接切换标签。
-- **🔔 托盘实时状态摘要**：鼠标悬停顶部状态栏锚记图标，以及打开托盘菜单首行，均可实时查看「剩余 X 项待办 · 下次提醒 HH:MM（任务名）」。
-- **🔍 `Ctrl+F` 全局快搜 & 提醒汇总**：按 `Ctrl+F` 或点击顶栏 `🔍` 跨全部便签与待办实时筛选；切换到 **「仅提醒」** 按触发时间先后一览所有定时任务，点击直达对应标签页。
+- **📝 一句话概览 + Markdown 日报骨架**：基于勾选完成的任务瞬间提炼 1～2 句完成概览，下方自动生成贴合「乐知在线 / 钉钉」格式的编号加粗骨架（自动清洗原任务里重复的 `1.` / `2、` 序号），支持一键切换 **「极简一段话」** 与 **「Markdown 日报骨架」**。
+- **📅 静默完成留档 + 本周汇总**：后台按本地日期静默记录已完成任务（保留近 90 天），即便中午点了「清理已完成」或次日循环任务零点重置也不会丢历史；弹窗支持左右翻看往日与一键切 **「本周汇总（周一至周日）」**。
+- **✍️ 边改边存 + 无损追加新完成项**：在总结窗内补充拓展的草稿按日自动防抖保存；若当天稍后又勾完了新任务，弹窗自动提示并提供 **「追加新完成项」**，绝不覆盖你已写好的进展细节；写完点 **「一键复制」** 或 **「导出 `.md`」** 即可。
+- **🪶 零额外常驻内存**：总结窗采用懒加载 + 关窗释放，常驻私有内存与 v0.2.0 基本持平（实测仅差 ~68 KB）。
 
 <details>
-<summary>查看完整版本演进记录（v0.1.0 → v0.2.0）</summary>
+<summary>查看完整版本演进记录（v0.1.0 → v0.3.0）</summary>
 
 | 版本 | 核心更新 |
 | :--- | :--- |
+| **v0.3.0** | 新增「每日 / 每周总结」（`Ctrl+D`）：纯本地提炼概览句 + Markdown 日报骨架/极简一段话、静默 90 天完成日志、草稿自动保存与新完成项无损追加、一键复制与导出 `.md` |
 | **v0.2.0** | 误删 5 秒撤销条、左侧标签拖拽排序与滚轮切换、托盘实时状态摘要、`Ctrl+F` 全局搜索与全部提醒汇总 |
 | **v0.1.1** | 待办事项纯组件内原生鼠标拖拽排序（X11/Wayland 通用）、自然顺序追加录入 |
 | **v0.1.0** | 首个可用版本：彩色多标签、待办/便签双模式、本地时间循环提醒与居中强提醒弹窗、X11 贴桌面与 Wayland 降级、原子备份自愈、`.deb` 自动发版 |
@@ -69,6 +70,11 @@
 | :---: | :---: |
 | <img src="docs/screenshots/search-reminders.png" width="380" alt="全局搜索与提醒汇总" /> | <img src="docs/screenshots/undo-toast.png" width="380" alt="误删5秒撤销提示条" /> |
 
+<p align="center">
+  <b>每日 / 每周任务总结与日报草稿窗（<code>Ctrl+D</code> · v0.3.0 新增）</b><br/><br/>
+  <img src="docs/screenshots/daily-summary.png" width="520" alt="每日每周任务总结弹窗" />
+</p>
+
 ---
 
 ## ✨ 核心特性
@@ -89,6 +95,7 @@
 | 按住左侧彩色标签拖动 / 滚轮 | 上下重排标签页顺序 / 滚轮快速切换标签 |
 | 双击顶部标签标题 | 直接在顶栏重命名当前标签页 |
 | `Ctrl + F` 或点击顶栏 `🔍` | 打开全局搜索与「仅提醒」全部定时汇总（`Esc` 返回） |
+| `Ctrl + D` 或点击顶栏 `📝` | 打开「每日 / 每周总结」弹窗，自动提炼概览并一键复制 |
 | `Ctrl + N` / `Ctrl + H` | 聚焦快速录入框 / 隐藏便签到顶部托盘 |
 | `noteanchor --toggle` | 单实例切换显示/隐藏，可绑定为 Ubuntu 全局快捷键 |
 
@@ -100,11 +107,11 @@
 
 | 指标项 | 实测结果 | 说明 |
 | :--- | :--- | :--- |
-| **`.deb` 安装包体积** | **~42 KB** | 复用 Ubuntu 官方源 `python3-pyqt5`，`apt` 自动补全依赖 |
-| **进程私有内存 (`RssAnon`)** | **~34.7 MB** | 摊算系统共享库 `PSS` 约 55–68 MB，远低于 Electron 应用 |
+| **`.deb` 安装包体积** | **~49 KB** | 复用 Ubuntu 官方源 `python3-pyqt5`，`apt` 自动补全依赖 |
+| **进程私有内存 (`RssAnon`)** | **~34.7 MB** | 摊算系统共享库 `PSS` 约 54–68 MB，总结窗懒加载零常驻开销 |
 | **静默期调度开销** | **事件驱动零轮询** | 单次 `QTimer` 精准唤醒 + systemd-logind D-Bus 休眠恢复重检 |
 | **X11 / Wayland 兼容** | **双会话安全适配** | X11 支持贴桌面底层；Wayland 自动禁用受限项并提示，其余功能完整可用 |
-| **自动化测试** | **20/20 通过** | 覆盖存储自愈、跨天重置、循环调度、单实例锁、Wayland 降级、拖拽排序、搜索与撤销 |
+| **自动化测试** | **25/25 通过** | 覆盖存储自愈、跨天重置、循环调度、单实例锁、Wayland 降级、拖拽排序、搜索、撤销与日报总结 |
 
 ---
 
@@ -112,10 +119,10 @@
 
 ### 1. 团队新装或从旧版平滑升级（保留全部便签数据）
 
-前往本仓库 **[Releases](https://github.com/kingdream-cn/noteanchor/releases/latest)** 下载最新的 `noteanchor_0.2.0_all.deb`，在终端执行：
+前往本仓库 **[Releases](https://github.com/kingdream-cn/noteanchor/releases/latest)** 下载最新的 `noteanchor_0.3.0_all.deb`，在终端执行：
 
 ```bash
-sudo apt install ./noteanchor_0.2.0_all.deb
+sudo apt install ./noteanchor_0.3.0_all.deb
 ```
 
 > ⚠️ 请使用 `sudo apt install ./xxx.deb`（而不是裸用 `dpkg -i`），`apt` 会自动从 Ubuntu 官方源安装 `python3-pyqt5`、`python3-pyqt5.qtsvg`、`libnotify-bin` 等运行依赖。若之前正在运行旧版，升级后在顶部托盘右键退出再重新打开即可生效，本地任务与便签数据会自动保留。
@@ -156,7 +163,7 @@ pytest -v
 更新 `src/noteanchor/__init__.py` 与 `pyproject.toml` 中的版本号并提交后，推送 `v*` 标签即可自动跑完测试、在干净的 Ubuntu 24.04 环境中实装验包，并自动生成 GitHub Release：
 
 ```bash
-git tag v0.2.0
+git tag v0.3.0
 git push origin main --tags
 ```
 
@@ -171,6 +178,7 @@ noteanchor/
 │   ├── models.py            # 数据模型、严格 Schema 校验与预留同步字段
 │   ├── storage.py           # 原子写入、滚动快照备份与主文件损坏自动恢复
 │   ├── search.py            # 跨标签关键词检索与全部定时提醒汇总
+│   ├── summary.py           # 纯本地每日/每周任务总结与草稿增量追加引擎
 │   ├── recurrence.py        # 本地时间循环规则、跨天/跨夜自动重置与托盘状态摘要
 │   ├── scheduler.py         # 事件驱动定时器、休眠恢复监听、系统通知与提示音
 │   ├── single_instance.py   # 内核 fcntl.flock 单实例锁 + QLocalServer IPC
@@ -195,7 +203,8 @@ noteanchor/
 - [x] **v0.1.0**：彩色多标签、待办与便签双形态、本地时间循环提醒与强提醒弹窗、X11 贴桌面底层与 Wayland 自动降级、`.deb` 自动发版
 - [x] **v0.1.1**：待办事项自由拖拽排序与自然顺序录入
 - [x] **v0.2.0**：误删 5 秒撤销提示条、左侧标签拖拽排序与滚轮切页、托盘实时状态摘要、`Ctrl+F` 全局搜索与提醒汇总
-- [ ] **v0.3.0**：基于已预留的 `id / updated_at / deleted_at` 字段，探索轻量多机/团队共享同步能力
+- [x] **v0.3.0**：纯本地「每日 / 每周总结」（`Ctrl+D`）、静默完成留档、Markdown 骨架 / 极简一段话切换、草稿自动保存与无损追加
+- [ ] **v0.4.0**：基于已预留的 `id / updated_at / deleted_at` 字段，探索轻量多机/团队共享同步能力
 
 ---
 

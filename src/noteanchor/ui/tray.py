@@ -15,6 +15,7 @@ class TrayController(QObject):
     toggle_requested = pyqtSignal()
     quick_todo_requested = pyqtSignal()
     search_requested = pyqtSignal()
+    summary_requested = pyqtSignal()
     mode_selected = pyqtSignal(str)  # "desktop", "pinned", "normal"
     autostart_toggled = pyqtSignal(bool)
     sound_toggled = pyqtSignal(bool)
@@ -49,6 +50,9 @@ class TrayController(QObject):
 
         act_search = menu.addAction("搜索便签与提醒 (Ctrl+F)")
         act_search.triggered.connect(self.search_requested.emit)
+
+        act_summary = menu.addAction("每日 / 每周总结 (Ctrl+D)")
+        act_summary.triggered.connect(self.summary_requested.emit)
 
         menu.addSeparator()
 

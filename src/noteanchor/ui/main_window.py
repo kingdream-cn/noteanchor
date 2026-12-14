@@ -137,6 +137,7 @@ class MainWindow(QWidget):
         self._undo_timer.timeout.connect(self._hide_undo_bar)
 
         self._search_open = False
+        self._summary_dialog = None
 
         self.setWindowTitle(APP_DISPLAY_NAME)
         self.setWindowIcon(app_icon(64))
@@ -210,6 +211,10 @@ class MainWindow(QWidget):
         self._header.installEventFilter(self)
         self._title_label.installEventFilter(self)
         self._title_edit.installEventFilter(self)
+
+        self._summary_btn = self._make_header_btn("每日 / 每周任务总结 (Ctrl+D)")
+        self._summary_btn.clicked.connect(self.open_summary)
+        h_layout.addWidget(self._summary_btn)
 
         self._search_btn = self._make_header_btn("快速搜索 / 查看提醒汇总 (Ctrl+F)")
         self._search_btn.clicked.connect(self.toggle_search)
@@ -324,6 +329,7 @@ class MainWindow(QWidget):
         QShortcut(QKeySequence("Ctrl+H"), self, activated=self.hide)
         QShortcut(QKeySequence("Ctrl+N"), self, activated=self.focus_quick_entry)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self.open_search)
+        QShortcut(QKeySequence("Ctrl+D"), self, activated=self.open_summary)
 
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key_Escape and self._search_open:
@@ -361,6 +367,9 @@ class MainWindow(QWidget):
         # Header icons tinted cleanly for current light/dark palette
         icon_color = palette.muted if not palette.is_dark else "#B6C2D9"
         active_color = palette.accent
+
+        self._summary_btn.setIcon(svg_icon("summary", icon_color, 15))
+        self._summary_btn.setIconSize(QSize(15, 15))
 
         self._search_btn.setIcon(
             svg_icon("search", active_color if self._search_open else icon_color, 15)
@@ -564,6 +573,35 @@ class MainWindow(QWidget):
         self._search_open = False
         self._refresh_all()
 
+    def open_summary(self) -> None:
+        """Lazy-open the standalone daily/weekly summary dialog."""
+        self._note_view.flush_pending()
+        if self._summary_dialog is not None:
+            try:
+                self._summary_dialog.raise_()
+                self._summary_dialog.activateWindow()
+                return
+            except RuntimeError:
+                self._summary_dialog = None
+
+        from noteanchor.ui.summary_dialog import SummaryDialog
+
+        cur_tab = self._current_tab()
+        cur_todo_id = cur_tab.id if cur_tab.tab_type == "todo" else None
+        cur_todo_title = cur_tab.title if cur_tab.tab_type == "todo" else ""
+        dlg = SummaryDialog(
+            get_state=lambda: self._state,
+            save_state=self._save,
+            current_tab_id=cur_todo_id,
+            current_tab_title=cur_todo_title,
+            parent=None,
+        )
+        dlg.destroyed.connect(lambda: setattr(self, "_summary_dialog", None))
+        self._summary_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
     def _on_escape_pressed(self) -> None:
         if self._search_open:
             self.close_search()
@@ -622,6 +660,7 @@ class MainWindow(QWidget):
         if new_title and new_title != tab.title:
             tab.title = new_title
             tab.updated_at = now_iso()
+            self._state.update_logged_tab_title(tab.id, new_title)
             self._save()
             self._refresh_all()
 
@@ -635,6 +674,7 @@ class MainWindow(QWidget):
         if ok and new_title.strip():
             tab.title = new_title.strip()
             tab.updated_at = now_iso()
+            self._state.update_logged_tab_title(tab.id, tab.title)
             self._save()
             self._refresh_all()
 
@@ -717,6 +757,9 @@ class MainWindow(QWidget):
         item.completed_at = ts if completed else None
         if completed:
             item.reminder.snooze_until = None
+            self._state.record_completion(tab, item)
+        else:
+            self._state.unrecord_completion(item.id)
         item.updated_at = ts
         tab.updated_at = ts
         self._save()
@@ -731,6 +774,7 @@ class MainWindow(QWidget):
         item.text = new_text
         item.updated_at = ts
         tab.updated_at = ts
+        self._state.update_logged_item_text(item.id, new_text)
         self._save()
         self._refresh_all()
 
@@ -1094,6 +1138,12 @@ class MainWindow(QWidget):
 
     def prepare_quit(self) -> None:
         self._force_quit = True
+        if self._summary_dialog is not None:
+            try:
+                self._summary_dialog.close()
+            except RuntimeError:
+                pass
+            self._summary_dialog = None
         self._note_view.flush_pending()
         self._persist_geometry()
         self._storage.save(self._state)
