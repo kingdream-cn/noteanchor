@@ -1,12 +1,12 @@
-"""Todo checklist view with inline edit, drag-and-drop reordering, and integrated reminders."""
+"""Todo checklist view with inline edit, smooth in-widget pointer drag reordering, and reminders."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import List, Optional, Tuple
 
-from PyQt5.QtCore import QEvent, QMimeData, QPoint, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QDrag, QPainter, QPixmap
+from PyQt5.QtCore import QEvent, QPoint, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QPainter, QPixmap
 from PyQt5.QtWidgets import (
     QApplication,
     QFrame,
@@ -26,14 +26,13 @@ from noteanchor.models import NoteTab, TodoItem
 from noteanchor.recurrence import is_item_overdue
 from noteanchor.ui.theme import ThemePalette, get_palette
 
-_MIME_TODO_ITEM = "application/x-noteanchor-todo-id"
-
 
 class TodoRowWidget(QFrame):
     toggled = pyqtSignal(str, bool)
     edited = pyqtSignal(str, str)
     reminder_clicked = pyqtSignal(str)
     deleted = pyqtSignal(str)
+    drag_requested = pyqtSignal(object, QPoint, QPoint)  # row, global_pos, local_hotspot
 
     def __init__(
         self,
@@ -46,7 +45,8 @@ class TodoRowWidget(QFrame):
         self.is_completed = item.completed
         self._item = item
         self._palette = palette
-        self._drag_start_pos: Optional[QPoint] = None
+        self._press_global: Optional[QPoint] = None
+        self._press_local: Optional[QPoint] = None
 
         self.setProperty("class", "todoRow")
         self.setObjectName("todoRow")
@@ -86,7 +86,7 @@ class TodoRowWidget(QFrame):
         self._label.setProperty(
             "class", "todoTextCompleted" if item.completed else "todoText"
         )
-        self._label.setToolTip("按住可拖动排序，双击编辑任务内容")
+        self._label.setToolTip("按住上下拖动排序，双击编辑任务内容")
         center.addWidget(self._label)
 
         self._editor = QLineEdit(item.text, self)
@@ -189,8 +189,18 @@ class TodoRowWidget(QFrame):
             return (f"已逾期 · {summary}", True)
         return (summary, False)
 
+    def set_drag_source_dimmed(self, dimmed: bool) -> None:
+        if dimmed:
+            self.setStyleSheet(
+                f"QFrame#todoRow {{ background-color: {self._palette.hover_bg}; "
+                f"border: 1px dashed {self._palette.accent}; border-radius: 8px; }}"
+            )
+        else:
+            self.setStyleSheet("")
+
     def start_editing(self) -> None:
-        self._drag_start_pos = None
+        self._press_global = None
+        self._press_local = None
         self._label.hide()
         self._editor.setText(self._item.text)
         self._editor.show()
@@ -210,51 +220,35 @@ class TodoRowWidget(QFrame):
         self._editor.hide()
         self._label.show()
 
-    def _begin_drag(self, hotspot: QPoint) -> None:
-        drag = QDrag(self)
-        mime = QMimeData()
-        payload = f"{'1' if self.is_completed else '0'}:{self.item_id}".encode("utf-8")
-        mime.setData(_MIME_TODO_ITEM, payload)
-        drag.setMimeData(mime)
-
-        # Render a crisp translucent floating ghost of this row
-        raw = self.grab()
-        ghost = QPixmap(raw.size())
-        ghost.fill(Qt.transparent)
-        painter = QPainter(ghost)
-        painter.setOpacity(0.86)
-        painter.drawPixmap(0, 0, raw)
-        painter.end()
-        drag.setPixmap(ghost)
-        drag.setHotSpot(hotspot)
-
-        self._grip.setCursor(Qt.ClosedHandCursor)
-        drag.exec_(Qt.MoveAction)
-        try:
-            self._grip.setCursor(Qt.OpenHandCursor)
-        except RuntimeError:
-            pass
+    def _maybe_start_drag(self, global_pos: QPoint) -> bool:
+        if self._press_global is None or self._press_local is None or self._editor.isVisible():
+            return False
+        threshold = max(4, QApplication.startDragDistance() // 2)
+        if (global_pos - self._press_global).manhattanLength() >= threshold:
+            hotspot = self._press_local
+            self._press_global = None
+            self._press_local = None
+            self.drag_requested.emit(self, global_pos, hotspot)
+            return True
+        return False
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton and not self._editor.isVisible():
-            self._drag_start_pos = event.pos()
+            self._press_global = event.globalPos()
+            self._press_local = event.pos()
+            event.accept()
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
-        if (
-            self._drag_start_pos is not None
-            and (event.buttons() & Qt.LeftButton)
-            and not self._editor.isVisible()
-        ):
-            if (event.pos() - self._drag_start_pos).manhattanLength() >= QApplication.startDragDistance():
-                hotspot = self._drag_start_pos
-                self._drag_start_pos = None
-                self._begin_drag(hotspot)
-                return
+        if (event.buttons() & Qt.LeftButton) and self._maybe_start_drag(event.globalPos()):
+            event.accept()
+            return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
-        self._drag_start_pos = None
+        self._press_global = None
+        self._press_local = None
         super().mouseReleaseEvent(event)
 
     def eventFilter(self, obj, event) -> bool:
@@ -264,18 +258,15 @@ class TodoRowWidget(QFrame):
                 return True
             if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
                 if not self._editor.isVisible():
-                    self._drag_start_pos = obj.mapTo(self, event.pos())
-                return False
+                    self._press_global = event.globalPos()
+                    self._press_local = obj.mapTo(self, event.pos())
+                    return True
             if event.type() == QEvent.MouseMove and (event.buttons() & Qt.LeftButton):
-                if self._drag_start_pos is not None and not self._editor.isVisible():
-                    cur_pos = obj.mapTo(self, event.pos())
-                    if (cur_pos - self._drag_start_pos).manhattanLength() >= QApplication.startDragDistance():
-                        hotspot = self._drag_start_pos
-                        self._drag_start_pos = None
-                        self._begin_drag(hotspot)
-                        return True
+                if self._maybe_start_drag(event.globalPos()):
+                    return True
             if event.type() == QEvent.MouseButtonRelease:
-                self._drag_start_pos = None
+                self._press_global = None
+                self._press_local = None
                 return False
         if obj is self._editor:
             if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
@@ -288,7 +279,11 @@ class TodoRowWidget(QFrame):
 
 
 class _SortableListContainer(QWidget):
-    """Scroll content widget supporting drag-and-drop reordering with live drop indicator."""
+    """Pure in-widget pointer drag-and-drop list container.
+
+    Avoids OS-level XDND so reordering works identically on X11 desktop-below mode,
+    translucent frameless windows, locked windows, and Wayland.
+    """
 
     reorder_requested = pyqtSignal(list)  # full ordered list of active item IDs
 
@@ -297,7 +292,15 @@ class _SortableListContainer(QWidget):
         self._scroll = scroll_area
         self._accent_color = QColor("#2484D6")
         self._drop_indicator_y: Optional[int] = None
-        self.setAcceptDrops(True)
+
+        # Active pointer-drag state
+        self._dragging_row: Optional[TodoRowWidget] = None
+        self._drag_hotspot = QPoint()
+        self._ghost: Optional[QLabel] = None
+        self._auto_scroll_dir = 0
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setInterval(30)
+        self._scroll_timer.timeout.connect(self._tick_auto_scroll)
 
     def set_accent(self, hex_color: str) -> None:
         self._accent_color = QColor(hex_color)
@@ -313,29 +316,6 @@ class _SortableListContainer(QWidget):
                 rows.append(w)
         return rows
 
-    def _all_rows(self) -> List[TodoRowWidget]:
-        rows: List[TodoRowWidget] = []
-        layout = self.layout()
-        if layout is None:
-            return rows
-        for i in range(layout.count()):
-            w = layout.itemAt(i).widget()
-            if isinstance(w, TodoRowWidget):
-                rows.append(w)
-        return rows
-
-    @staticmethod
-    def _decode_mime(mime: QMimeData) -> Optional[Tuple[bool, str]]:
-        if not mime.hasFormat(_MIME_TODO_ITEM):
-            return None
-        raw = bytes(mime.data(_MIME_TODO_ITEM)).decode("utf-8", errors="ignore")
-        if ":" not in raw:
-            return None
-        flag, item_id = raw.split(":", 1)
-        if not item_id:
-            return None
-        return (flag == "1", item_id)
-
     def _compute_drop_slot(self, is_completed: bool, y: int) -> Tuple[int, Optional[int]]:
         """Return (target_index_in_group, indicator_y_px)."""
         group_rows = self._rows_for_group(is_completed)
@@ -345,77 +325,155 @@ class _SortableListContainer(QWidget):
         for idx, row in enumerate(group_rows):
             mid = row.y() + row.height() // 2
             if y < mid:
-                return (idx, max(1, row.y() - 1))
+                return (idx, max(2, row.y() - 1))
 
         last = group_rows[-1]
         return (len(group_rows), last.y() + last.height() + 1)
 
-    def _auto_scroll(self, pos: QPoint) -> None:
-        vp_pos = self.mapTo(self._scroll.viewport(), pos)
-        vp_h = self._scroll.viewport().height()
-        vbar = self._scroll.verticalScrollBar()
-        margin = 28
-        if vp_pos.y() < margin:
-            vbar.setValue(vbar.value() - 10)
-        elif vp_pos.y() > vp_h - margin:
-            vbar.setValue(vbar.value() + 10)
+    def begin_pointer_drag(self, row: TodoRowWidget, global_pos: QPoint, hotspot: QPoint) -> None:
+        if self._dragging_row is not None:
+            self.cancel_drag()
 
-    def dragEnterEvent(self, event) -> None:
-        if self._decode_mime(event.mimeData()) is not None:
-            event.acceptProposedAction()
-        else:
-            event.ignore()
-
-    def dragMoveEvent(self, event) -> None:
-        decoded = self._decode_mime(event.mimeData())
-        if decoded is None:
-            event.ignore()
+        group_rows = self._rows_for_group(row.is_completed)
+        if len(group_rows) <= 1:
             return
-        is_completed, _ = decoded
-        pos = event.pos()
-        self._auto_scroll(pos)
-        _, ind_y = self._compute_drop_slot(is_completed, pos.y())
+
+        self._dragging_row = row
+        self._drag_hotspot = hotspot
+        row.set_drag_source_dimmed(True)
+
+        # Create crisp translucent floating preview inside scroll viewport
+        raw = row.grab()
+        ghost_pix = QPixmap(raw.size())
+        ghost_pix.fill(Qt.transparent)
+        painter = QPainter(ghost_pix)
+        painter.setOpacity(0.88)
+        painter.drawPixmap(0, 0, raw)
+        painter.end()
+
+        ghost = QLabel(self._scroll.viewport())
+        ghost.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        ghost.setPixmap(ghost_pix)
+        ghost.resize(ghost_pix.size())
+        ghost.setStyleSheet(
+            f"background: transparent; border: 1px solid {self._accent_color.name()}; border-radius: 8px;"
+        )
+        ghost.show()
+        ghost.raise_()
+        self._ghost = ghost
+
+        self.setCursor(Qt.ClosedHandCursor)
+        self.grabMouse()
+        self.setFocus()
+        self._update_drag_position(global_pos)
+
+    def _update_drag_position(self, global_pos: QPoint) -> None:
+        if self._dragging_row is None:
+            return
+        local_pos = self.mapFromGlobal(global_pos)
+        vp_pos = self._scroll.viewport().mapFromGlobal(global_pos)
+
+        if self._ghost is not None:
+            gx = max(0, min(self._scroll.viewport().width() - self._ghost.width(), 2))
+            gy = vp_pos.y() - self._drag_hotspot.y()
+            self._ghost.move(gx, gy)
+
+        # Auto-scroll near top/bottom edge of viewport
+        vp_h = self._scroll.viewport().height()
+        margin = 26
+        if vp_pos.y() < margin:
+            self._auto_scroll_dir = -8
+            if not self._scroll_timer.isActive():
+                self._scroll_timer.start()
+        elif vp_pos.y() > vp_h - margin:
+            self._auto_scroll_dir = 8
+            if not self._scroll_timer.isActive():
+                self._scroll_timer.start()
+        else:
+            self._auto_scroll_dir = 0
+            self._scroll_timer.stop()
+
+        _, ind_y = self._compute_drop_slot(self._dragging_row.is_completed, local_pos.y())
         if ind_y != self._drop_indicator_y:
             self._drop_indicator_y = ind_y
             self.update()
-        event.acceptProposedAction()
 
-    def dragLeaveEvent(self, event) -> None:
-        self._drop_indicator_y = None
-        self.update()
-        super().dragLeaveEvent(event)
+    def _tick_auto_scroll(self) -> None:
+        if self._dragging_row is None or self._auto_scroll_dir == 0:
+            self._scroll_timer.stop()
+            return
+        vbar = self._scroll.verticalScrollBar()
+        vbar.setValue(vbar.value() + self._auto_scroll_dir)
 
-    def dropEvent(self, event) -> None:
-        self._drop_indicator_y = None
-        self.update()
-
-        decoded = self._decode_mime(event.mimeData())
-        if decoded is None:
-            event.ignore()
+    def _finish_drag(self, global_pos: QPoint) -> None:
+        row = self._dragging_row
+        if row is None:
             return
 
-        is_completed, dragged_id = decoded
+        local_pos = self.mapFromGlobal(global_pos)
+        is_completed = row.is_completed
+        dragged_id = row.item_id
+
         pending_ids = [r.item_id for r in self._rows_for_group(False)]
         completed_ids = [r.item_id for r in self._rows_for_group(True)]
         target_group = completed_ids if is_completed else pending_ids
 
+        target_idx, _ = self._compute_drop_slot(is_completed, local_pos.y())
+        self.cancel_drag()
+
         if dragged_id not in target_group:
-            event.ignore()
             return
 
-        target_idx, _ = self._compute_drop_slot(is_completed, event.pos().y())
         old_idx = target_group.index(dragged_id)
-
         target_group.pop(old_idx)
         if target_idx > old_idx:
             target_idx -= 1
         target_idx = max(0, min(target_idx, len(target_group)))
         target_group.insert(target_idx, dragged_id)
 
-        new_order = pending_ids + completed_ids
-        event.acceptProposedAction()
-        # Defer rebuild until after QDrag.exec_() exits cleanly.
-        QTimer.singleShot(0, lambda order=new_order: self.reorder_requested.emit(order))
+        if target_idx != old_idx:
+            new_order = pending_ids + completed_ids
+            QTimer.singleShot(0, lambda order=new_order: self.reorder_requested.emit(order))
+
+    def cancel_drag(self) -> None:
+        self._scroll_timer.stop()
+        self._auto_scroll_dir = 0
+        if self._dragging_row is not None:
+            try:
+                self._dragging_row.set_drag_source_dimmed(False)
+            except RuntimeError:
+                pass
+            self._dragging_row = None
+        if self._ghost is not None:
+            self._ghost.hide()
+            self._ghost.deleteLater()
+            self._ghost = None
+        if self.mouseGrabber() is self:
+            self.releaseMouse()
+        self.unsetCursor()
+        self._drop_indicator_y = None
+        self.update()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._dragging_row is not None:
+            self._update_drag_position(event.globalPos())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._dragging_row is not None:
+            self._finish_drag(event.globalPos())
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if self._dragging_row is not None and event.key() == Qt.Key_Escape:
+            self.cancel_drag()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
@@ -426,14 +484,13 @@ class _SortableListContainer(QWidget):
         painter.setPen(Qt.NoPen)
         painter.setBrush(self._accent_color)
         y = self._drop_indicator_y
-        # Crisp 2px insertion line with small left anchor dot
         painter.drawEllipse(4, y - 3, 7, 7)
         painter.drawRoundedRect(10, y - 1, max(20, self.width() - 18), 2, 1, 1)
         painter.end()
 
 
 class TodoView(QWidget):
-    """Interactive todo list view with quick input, drag-reorder, and completed section."""
+    """Interactive todo list view with quick input, pointer drag-reorder, and completed section."""
 
     item_added = pyqtSignal(str)
     item_toggled = pyqtSignal(str, bool)
@@ -523,6 +580,7 @@ class TodoView(QWidget):
 
     def render_tab(self, tab: NoteTab, palette: ThemePalette) -> None:
         self._palette = palette
+        self._list_widget.cancel_drag()
         self._list_widget.set_accent(palette.accent)
 
         while self._list_layout.count():
@@ -566,4 +624,5 @@ class TodoView(QWidget):
         row.edited.connect(self.item_edited.emit)
         row.reminder_clicked.connect(self.item_reminder_requested.emit)
         row.deleted.connect(self.item_deleted.emit)
+        row.drag_requested.connect(self._list_widget.begin_pointer_drag)
         self._list_layout.addWidget(row)
