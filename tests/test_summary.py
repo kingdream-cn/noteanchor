@@ -193,3 +193,12 @@ def test_summary_dialog_draft_persistence_and_append(tmp_path: Path) -> None:
     assert "提交周报" in dlg2._editor.toPlainText()
     assert dlg2._sync_banner.isHidden()
     dlg2.close()
+
+
+def test_cli_summary_flag_parses_cleanly() -> None:
+    from noteanchor.app import parse_args
+
+    args = parse_args(["--summary"])
+    assert args.summary is True
+    assert args.toggle is False
+    assert args.hide is False

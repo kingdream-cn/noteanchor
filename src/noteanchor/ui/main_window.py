@@ -887,6 +887,10 @@ class MainWindow(QWidget):
     def _on_open_settings_menu(self) -> None:
         menu = QMenu(self)
 
+        act_summary = menu.addAction(svg_icon("summary", "#4F7DF3", 15), "每日 / 每周总结 (Ctrl+D)")
+        act_summary.triggered.connect(self.open_summary)
+        menu.addSeparator()
+
         # Opacity slider embedded in menu
         op_widget = QWidget(menu)
         op_layout = QHBoxLayout(op_widget)

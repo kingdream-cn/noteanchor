@@ -95,7 +95,7 @@
 | 按住左侧彩色标签拖动 / 滚轮 | 上下重排标签页顺序 / 滚轮快速切换标签 |
 | 双击顶部标签标题 | 直接在顶栏重命名当前标签页 |
 | `Ctrl + F` 或点击顶栏 `🔍` | 打开全局搜索与「仅提醒」全部定时汇总（`Esc` 返回） |
-| `Ctrl + D` 或点击顶栏 `📝` | 打开「每日 / 每周总结」弹窗，自动提炼概览并一键复制 |
+| `Ctrl + D` / `noteanchor --summary` | 打开「每日 / 每周总结」弹窗，自动提炼概览并一键复制 |
 | `Ctrl + N` / `Ctrl + H` | 聚焦快速录入框 / 隐藏便签到顶部托盘 |
 | `noteanchor --toggle` | 单实例切换显示/隐藏，可绑定为 Ubuntu 全局快捷键 |
 
@@ -119,10 +119,10 @@
 
 ### 1. 团队新装或从旧版平滑升级（保留全部便签数据）
 
-前往本仓库 **[Releases](https://github.com/kingdream-cn/noteanchor/releases/latest)** 下载最新的 `noteanchor_0.3.0_all.deb`，在终端执行：
+前往本仓库 **[Releases](https://github.com/kingdream-cn/noteanchor/releases/latest)** 下载最新的 `noteanchor_0.3.1_all.deb`，在终端执行：
 
 ```bash
-sudo apt install ./noteanchor_0.3.0_all.deb
+sudo apt install ./noteanchor_0.3.1_all.deb
 ```
 
 > ⚠️ 请使用 `sudo apt install ./xxx.deb`（而不是裸用 `dpkg -i`），`apt` 会自动从 Ubuntu 官方源安装 `python3-pyqt5`、`python3-pyqt5.qtsvg`、`libnotify-bin` 等运行依赖。若之前正在运行旧版，升级后在顶部托盘右键退出再重新打开即可生效，本地任务与便签数据会自动保留。
@@ -137,9 +137,8 @@ sudo apt install ./noteanchor_0.3.0_all.deb
 
 打开 Ubuntu **设置 → 键盘 → 查看和自定义快捷键 → 自定义快捷键**，添加：
 
-- **名称**：显示 / 隐藏 NoteAnchor 锚记
-- **命令**：`noteanchor --toggle`
-- **快捷键**：例如 `Super + Shift + N`
+- **名称**：显示 / 隐藏 NoteAnchor 锚记（命令：`noteanchor --toggle`，例如 `Super + Shift + N`）
+- **名称**：一键打开每日/每周总结（命令：`noteanchor --summary`，例如 `Super + Shift + D`）
 
 ---
 

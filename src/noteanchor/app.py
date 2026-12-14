@@ -48,6 +48,11 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         help="Hide NoteAnchor window to system tray.",
     )
     parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="Open the Daily / Weekly Summary dialog (for global shortcuts).",
+    )
+    parser.add_argument(
         "--data-dir",
         type=Path,
         default=None,
@@ -79,7 +84,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     qt_app.setQuitOnLastWindowClosed(False)
 
     # Single-instance guard with kernel flock + local socket IPC.
-    command = "TOGGLE" if args.toggle else ("HIDE" if args.hide else "SHOW")
+    if args.summary:
+        command = "SUMMARY"
+    elif args.toggle:
+        command = "TOGGLE"
+    elif args.hide:
+        command = "HIDE"
+    else:
+        command = "SHOW"
     guard = SingleInstanceGuard()
     if not guard.acquire_or_notify(command):
         return 0
@@ -187,10 +199,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     tray.import_requested.connect(window.import_backup_dialog)
     tray.quit_requested.connect(_shutdown)
 
-    # Wire IPC commands from secondary invocations (e.g. `noteanchor --toggle`)
+    # Wire IPC commands from secondary invocations (e.g. `noteanchor --toggle`, `--summary`)
     def _on_ipc_command(cmd: str) -> None:
         upper = cmd.upper()
-        if upper == "TOGGLE":
+        if upper == "SUMMARY":
+            window.open_summary()
+        elif upper == "TOGGLE":
             window.toggle_visibility()
         elif upper == "HIDE":
             window.hide()
@@ -225,6 +239,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         window.show()
         if args.show:
             window.show_and_focus()
+
+    if args.summary:
+        QTimer.singleShot(80, window.open_summary)
 
     scheduler.start()
     try:

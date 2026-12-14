@@ -14,9 +14,14 @@ Categories=Utility;Office;
 Keywords=sticky;note;todo;reminder;bianqian;便签;待办;提醒;
 StartupNotify=false
 StartupWMClass=noteanchor
-Actions=Toggle;
+Actions=Toggle;Summary;
 
 [Desktop Action Toggle]
 Name=Toggle Visibility
 Name[zh_CN]=显示 / 隐藏便签
 Exec=noteanchor --toggle
+
+[Desktop Action Summary]
+Name=Daily / Weekly Summary
+Name[zh_CN]=打开每日 / 每周总结
+Exec=noteanchor --summary
