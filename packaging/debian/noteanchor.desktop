@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=NoteAnchor
+Name[zh_CN]=NoteAnchor 锚记
+GenericName=Desktop Sticky Notes
+GenericName[zh_CN]=桌面便签与每日提醒
+Comment=Lightweight desktop sticky notes and daily task reminders
+Comment[zh_CN]=轻量级 Ubuntu 桌面便签与每日任务提醒工具
+Exec=noteanchor
+Icon=noteanchor
+Terminal=false
+Categories=Utility;Office;
+Keywords=sticky;note;todo;reminder;bianqian;便签;待办;提醒;
+StartupNotify=false
+StartupWMClass=noteanchor
+Actions=Toggle;
+
+[Desktop Action Toggle]
+Name=Toggle Visibility
+Name[zh_CN]=显示 / 隐藏便签
+Exec=noteanchor --toggle

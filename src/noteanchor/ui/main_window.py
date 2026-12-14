@@ -1,0 +1,948 @@
+"""Main frameless sticky-note window with colored left tabs, color popover, drag & resize."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+from PyQt5.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QKeySequence
+from PyQt5.QtWidgets import (
+    QAction,
+    QApplication,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QMessageBox,
+    QShortcut,
+    QSlider,
+    QStackedWidget,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+    QWidgetAction,
+)
+
+from noteanchor import APP_DISPLAY_NAME
+from noteanchor.autostart import is_autostart_enabled, set_autostart_enabled
+from noteanchor.icons import app_icon, svg_icon
+from noteanchor.models import AppState, NoteTab, TodoItem, now_iso
+from noteanchor.storage import StateStorage
+from noteanchor.ui.note_view import NoteView
+from noteanchor.ui.reminder_dialog import ReminderDialog
+from noteanchor.ui.tab_rail import TabRail
+from noteanchor.ui.theme import PALETTE_ORDER, PALETTES, build_card_stylesheet, get_palette
+from noteanchor.ui.todo_view import TodoView
+from noteanchor.window_manager import WindowLayerManager
+
+
+class ColorSwatchPopup(QFrame):
+    color_picked = pyqtSignal(str)
+
+    def __init__(self, current_color: str, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint)
+        self.setObjectName("colorPopup")
+        self.setStyleSheet(
+            """
+            QFrame#colorPopup {
+                background-color: #FFFFFF;
+                border: 1px solid #CBD5E1;
+                border-radius: 12px;
+            }
+            """
+        )
+        row = QHBoxLayout(self)
+        row.setContentsMargins(10, 8, 10, 8)
+        row.setSpacing(7)
+
+        for key in PALETTE_ORDER:
+            pal = PALETTES[key]
+            btn = QToolButton(self)
+            btn.setFixedSize(24, 24)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setToolTip(pal.label)
+            border_color = "#1E293B" if key == current_color else pal.border
+            border_w = "2px" if key == current_color else "1px"
+            btn.setStyleSheet(
+                f"""
+                QToolButton {{
+                    background-color: {pal.tab_bg if not pal.is_dark else pal.body_bg};
+                    border: {border_w} solid {border_color};
+                    border-radius: 12px;
+                }}
+                QToolButton:hover {{
+                    border: 2px solid {pal.accent};
+                }}
+                """
+            )
+            if key == current_color:
+                btn.setIcon(svg_icon("check", "#FFFFFF", 12))
+                btn.setIconSize(QSize(12, 12))
+            btn.clicked.connect(lambda _c=False, k=key: self._pick(k))
+            row.addWidget(btn)
+
+    def _pick(self, color_key: str) -> None:
+        self.color_picked.emit(color_key)
+        self.close()
+
+
+class MainWindow(QWidget):
+    """Frameless desktop sticky note window."""
+
+    state_mutated = pyqtSignal()
+    quit_requested = pyqtSignal()
+
+    RESIZE_MARGIN = 6
+
+    def __init__(
+        self,
+        storage: StateStorage,
+        state: AppState,
+        window_mgr: WindowLayerManager,
+        startup_notice: Optional[str] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._storage = storage
+        self._state = state
+        self._window_mgr = window_mgr
+        self._force_quit = False
+        self._startup_notice_is_wayland = False
+
+        # Drag / resize tracking
+        self._dragging = False
+        self._drag_offset = QPoint()
+        self._resize_edges = 0
+        self._resize_start_global = QPoint()
+        self._resize_start_geo = QRect()
+
+        # Debounced geometry persistence
+        self._geo_timer = QTimer(self)
+        self._geo_timer.setSingleShot(True)
+        self._geo_timer.setInterval(400)
+        self._geo_timer.timeout.connect(self._persist_geometry)
+
+        self.setWindowTitle(APP_DISPLAY_NAME)
+        self.setWindowIcon(app_icon(64))
+        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setMouseTracking(True)
+        self.setMinimumSize(308, 340)
+
+        self._build_ui()
+        self._setup_shortcuts()
+        self._restore_geometry()
+        self._refresh_all()
+
+        # Display either recovery notice or one-time Wayland notice if applicable.
+        if startup_notice:
+            self.show_notice(startup_notice, is_wayland=False)
+        elif (
+            self._window_mgr.session.is_wayland
+            and not self._state.settings.wayland_notice_dismissed
+        ):
+            self.show_notice(self._window_mgr.session.notice, is_wayland=True)
+
+    @property
+    def state(self) -> AppState:
+        return self._state
+
+    def _build_ui(self) -> None:
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(2, 4, 6, 6)
+        outer.setSpacing(0)
+
+        # Left vertical colored tab rail
+        self._tab_rail = TabRail(self)
+        self._tab_rail.tab_selected.connect(self._on_tab_selected)
+        self._tab_rail.add_tab_requested.connect(self._on_add_tab)
+        self._tab_rail.rename_tab_requested.connect(self._on_rename_tab_dialog)
+        self._tab_rail.change_color_requested.connect(self._on_change_tab_color)
+        self._tab_rail.move_tab_requested.connect(self._on_move_tab)
+        self._tab_rail.delete_tab_requested.connect(self._on_delete_tab)
+        outer.addWidget(self._tab_rail, 0)
+
+        # Right rounded sticky-note card
+        self._card = QFrame(self)
+        self._card.setObjectName("cardContainer")
+        self._card.setMouseTracking(True)
+        card_layout = QVBoxLayout(self._card)
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        card_layout.setSpacing(0)
+
+        # Top header bar (draggable)
+        self._header = QFrame(self._card)
+        self._header.setObjectName("headerBar")
+        self._header.setFixedHeight(38)
+
+        h_layout = QHBoxLayout(self._header)
+        h_layout.setContentsMargins(10, 4, 6, 4)
+        h_layout.setSpacing(3)
+
+        self._title_label = QLabel("", self._header)
+        self._title_label.setObjectName("headerTitle")
+        self._title_label.setToolTip("双击重命名当前标签，按住此处拖动窗口")
+        h_layout.addWidget(self._title_label, 1)
+
+        self._title_edit = QLineEdit(self._header)
+        self._title_edit.setObjectName("headerTitleEdit")
+        self._title_edit.hide()
+        self._title_edit.returnPressed.connect(self._commit_title_edit)
+        h_layout.addWidget(self._title_edit, 1)
+
+        self._header.installEventFilter(self)
+        self._title_label.installEventFilter(self)
+        self._title_edit.installEventFilter(self)
+
+        self._mode_btn = self._make_header_btn()
+        self._mode_btn.clicked.connect(self._on_cycle_window_mode)
+        h_layout.addWidget(self._mode_btn)
+
+        self._lock_btn = self._make_header_btn()
+        self._lock_btn.clicked.connect(self._on_toggle_lock)
+        h_layout.addWidget(self._lock_btn)
+
+        self._color_btn = self._make_header_btn("更换便签配色")
+        self._color_btn.clicked.connect(self._on_open_color_picker)
+        h_layout.addWidget(self._color_btn)
+
+        self._menu_btn = self._make_header_btn("更多设置与备份")
+        self._menu_btn.clicked.connect(self._on_open_settings_menu)
+        h_layout.addWidget(self._menu_btn)
+
+        card_layout.addWidget(self._header)
+
+        # Collapsible info/warning banner (recovery / Wayland hint)
+        self._notice_bar = QFrame(self._card)
+        self._notice_bar.setObjectName("noticeBanner")
+        n_layout = QHBoxLayout(self._notice_bar)
+        n_layout.setContentsMargins(10, 6, 6, 6)
+        n_layout.setSpacing(6)
+
+        self._notice_label = QLabel("", self._notice_bar)
+        self._notice_label.setObjectName("noticeText")
+        self._notice_label.setWordWrap(True)
+        n_layout.addWidget(self._notice_label, 1)
+
+        self._notice_close_btn = QToolButton(self._notice_bar)
+        self._notice_close_btn.setProperty("class", "headerBtn")
+        self._notice_close_btn.setFixedSize(20, 20)
+        self._notice_close_btn.setCursor(Qt.PointingHandCursor)
+        self._notice_close_btn.clicked.connect(self._dismiss_notice)
+        n_layout.addWidget(self._notice_close_btn, 0, Qt.AlignTop)
+
+        self._notice_bar.hide()
+        card_layout.addWidget(self._notice_bar)
+
+        # Main content stack (TodoView / NoteView)
+        self._stack = QStackedWidget(self._card)
+
+        self._todo_view = TodoView(self._stack)
+        self._todo_view.item_added.connect(self._on_add_todo)
+        self._todo_view.item_toggled.connect(self._on_toggle_todo)
+        self._todo_view.item_edited.connect(self._on_edit_todo)
+        self._todo_view.item_reminder_requested.connect(self._on_configure_reminder)
+        self._todo_view.item_deleted.connect(self._on_delete_todo)
+        self._todo_view.clear_completed_requested.connect(self._on_clear_completed)
+        self._stack.addWidget(self._todo_view)
+
+        self._note_view = NoteView(self._stack)
+        self._note_view.content_changed.connect(self._on_note_content_changed)
+        self._stack.addWidget(self._note_view)
+
+        card_layout.addWidget(self._stack, 1)
+        outer.addWidget(self._card, 1)
+
+    def _make_header_btn(self, tooltip: str = "") -> QToolButton:
+        btn = QToolButton(self._header)
+        btn.setProperty("class", "headerBtn")
+        btn.setFixedSize(26, 26)
+        btn.setCursor(Qt.PointingHandCursor)
+        if tooltip:
+            btn.setToolTip(tooltip)
+        return btn
+
+    def _setup_shortcuts(self) -> None:
+        QShortcut(QKeySequence("Ctrl+H"), self, activated=self.hide)
+        QShortcut(QKeySequence("Ctrl+N"), self, activated=self.focus_quick_entry)
+
+    # ------------------------------------------------------------------
+    # State helpers & rendering
+    # ------------------------------------------------------------------
+    def _current_tab(self) -> NoteTab:
+        tab = self._state.find_tab(self._state.settings.active_tab_id)
+        if tab is None:
+            active = self._state.active_tabs()
+            tab = active[0]
+            self._state.settings.active_tab_id = tab.id
+        return tab
+
+    def _save(self) -> None:
+        self._storage.save(self._state)
+        self.state_mutated.emit()
+
+    def _refresh_all(self) -> None:
+        tabs = self._state.active_tabs()
+        tab = self._current_tab()
+        palette = get_palette(tab.color)
+
+        self._tab_rail.set_tabs(tabs, tab.id)
+        self._title_label.setText(tab.title)
+
+        self._card.setStyleSheet(build_card_stylesheet(palette, self._state.settings.font_size))
+        self.setWindowOpacity(self._state.settings.opacity)
+
+        # Header icons tinted cleanly for current light/dark palette
+        icon_color = palette.muted if not palette.is_dark else "#B6C2D9"
+        active_color = palette.accent
+
+        mode = self._window_mgr.effective_mode(self._state.settings.window_mode)
+        if not self._window_mgr.supports_desktop_anchor:
+            self._mode_btn.setIcon(svg_icon("pin", active_color if mode == "pinned" else icon_color, 15))
+            self._mode_btn.setProperty("active", mode == "pinned")
+            self._mode_btn.setToolTip(
+                "Wayland 会话下贴桌面底层不可用；点击可切换常规窗 / 置顶（受系统策略限制）"
+            )
+        elif mode == "desktop":
+            self._mode_btn.setIcon(svg_icon("anchor", active_color, 15))
+            self._mode_btn.setProperty("active", False)
+            self._mode_btn.setToolTip("当前：贴在桌面底层（点击切换为悬浮置顶）")
+        elif mode == "pinned":
+            self._mode_btn.setIcon(svg_icon("pin", active_color, 15))
+            self._mode_btn.setProperty("active", True)
+            self._mode_btn.setToolTip("当前：悬浮置顶（点击切换回贴桌面底层）")
+        else:
+            self._mode_btn.setIcon(svg_icon("anchor", icon_color, 15))
+            self._mode_btn.setProperty("active", False)
+            self._mode_btn.setToolTip("当前：常规窗口（点击贴回桌面底层）")
+        self._mode_btn.setIconSize(QSize(15, 15))
+        self._mode_btn.style().unpolish(self._mode_btn)
+        self._mode_btn.style().polish(self._mode_btn)
+
+        locked = self._state.settings.locked
+        self._lock_btn.setIcon(
+            svg_icon("lock" if locked else "unlock", active_color if locked else icon_color, 15)
+        )
+        self._lock_btn.setIconSize(QSize(15, 15))
+        self._lock_btn.setProperty("active", locked)
+        self._lock_btn.setToolTip("已锁定窗口位置（点击解锁）" if locked else "点击锁定窗口位置，防止误拖")
+        self._lock_btn.style().unpolish(self._lock_btn)
+        self._lock_btn.style().polish(self._lock_btn)
+
+        self._color_btn.setIcon(svg_icon("palette", icon_color, 15))
+        self._color_btn.setIconSize(QSize(15, 15))
+
+        self._menu_btn.setIcon(svg_icon("menu", icon_color, 15))
+        self._menu_btn.setIconSize(QSize(15, 15))
+
+        self._notice_close_btn.setIcon(svg_icon("close", icon_color, 12))
+        self._notice_close_btn.setIconSize(QSize(12, 12))
+
+        if tab.tab_type == "todo":
+            self._todo_view.render_tab(tab, palette)
+            self._stack.setCurrentWidget(self._todo_view)
+        else:
+            self._note_view.render_tab(tab)
+            self._stack.setCurrentWidget(self._note_view)
+
+    def refresh_external_update(self) -> None:
+        """Called by scheduler / alert manager when underlying state changes."""
+        self._refresh_all()
+
+    def show_notice(self, text: str, *, is_wayland: bool = False) -> None:
+        self._startup_notice_is_wayland = is_wayland
+        self._notice_label.setText(text)
+        self._notice_bar.show()
+
+    def _dismiss_notice(self) -> None:
+        self._notice_bar.hide()
+        if self._startup_notice_is_wayland:
+            self._state.settings.wayland_notice_dismissed = True
+            self._save()
+
+    # ------------------------------------------------------------------
+    # Window positioning & X11/Wayland layer control
+    # ------------------------------------------------------------------
+    def _restore_geometry(self) -> None:
+        s = self._state.settings
+        self.resize(s.width, s.height)
+        if not self._window_mgr.session.is_wayland:
+            screen = QApplication.primaryScreen()
+            x, y = s.x, s.y
+            if screen:
+                avail = screen.availableGeometry()
+                x = max(avail.left(), min(x, avail.right() - 120))
+                y = max(avail.top(), min(y, avail.bottom() - 120))
+            self.move(x, y)
+
+    def _persist_geometry(self) -> None:
+        s = self._state.settings
+        geo = self.geometry()
+        changed = (
+            s.width != geo.width()
+            or s.height != geo.height()
+            or (not self._window_mgr.session.is_wayland and (s.x != geo.x() or s.y != geo.y()))
+        )
+        if changed:
+            if not self._window_mgr.session.is_wayland:
+                s.x = geo.x()
+                s.y = geo.y()
+            s.width = geo.width()
+            s.height = geo.height()
+            self._storage.save(self._state)
+
+    def apply_window_mode(self, mode: Optional[str] = None, *, persist: bool = True) -> None:
+        requested = mode if mode is not None else self._state.settings.window_mode
+        effective = self._window_mgr.effective_mode(requested)
+        self._state.settings.window_mode = effective
+        if self.isVisible():
+            self._window_mgr.apply(self, effective)
+        self._refresh_all()
+        if persist:
+            self._save()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        QTimer.singleShot(60, lambda: self._window_mgr.apply(self, self._state.settings.window_mode))
+
+    def show_and_focus(self) -> None:
+        if not self.isVisible():
+            self.show()
+            self._restore_geometry()
+        if self._state.settings.window_mode == "desktop" and self._window_mgr.supports_desktop_anchor:
+            # Temporarily promote to pinned so the user can type immediately when summoned from tray/CLI.
+            self.apply_window_mode("pinned")
+        self.raise_()
+        self.activateWindow()
+
+    def toggle_visibility(self) -> None:
+        if self.isVisible():
+            if self._state.settings.window_mode == "desktop" and self._window_mgr.supports_desktop_anchor:
+                # If buried on desktop layer, bring it up to pinned first; next toggle hides it.
+                self.apply_window_mode("pinned")
+                self.raise_()
+                self.activateWindow()
+            else:
+                self.hide()
+        else:
+            self.show()
+            self._restore_geometry()
+            QTimer.singleShot(60, lambda: self._window_mgr.apply(self, self._state.settings.window_mode))
+            self.raise_()
+            self.activateWindow()
+
+    def focus_quick_entry(self) -> None:
+        self.show_and_focus()
+        tab = self._current_tab()
+        if tab.tab_type != "todo":
+            todo_tab = next((t for t in self._state.active_tabs() if t.tab_type == "todo"), None)
+            if todo_tab is not None:
+                self._on_tab_selected(todo_tab.id)
+                tab = todo_tab
+        if tab.tab_type == "todo":
+            self._todo_view.focus_input()
+        else:
+            self._note_view.focus_editor()
+
+    # ------------------------------------------------------------------
+    # Tab actions
+    # ------------------------------------------------------------------
+    def _on_tab_selected(self, tab_id: str) -> None:
+        self._note_view.flush_pending()
+        if self._state.find_tab(tab_id) is None:
+            return
+        self._state.settings.active_tab_id = tab_id
+        self._save()
+        self._refresh_all()
+
+    def _on_add_tab(self, tab_type: str) -> None:
+        self._note_view.flush_pending()
+        active_tabs = self._state.active_tabs()
+        next_color = PALETTE_ORDER[len(active_tabs) % (len(PALETTE_ORDER) - 1)]
+        default_title = "待办清单" if tab_type == "todo" else "随手便签"
+        count = sum(1 for t in active_tabs if t.tab_type == tab_type) + 1
+        title = f"{default_title} {count}" if count > 1 else default_title
+        ts = now_iso()
+        new_tab = NoteTab(
+            title=title,
+            tab_type=tab_type,
+            color=next_color,
+            created_at=ts,
+            updated_at=ts,
+        )
+        self._state.tabs.append(new_tab)
+        self._state.settings.active_tab_id = new_tab.id
+        self._save()
+        self._refresh_all()
+        if tab_type == "todo":
+            self._todo_view.focus_input()
+        else:
+            self._note_view.focus_editor()
+
+    def _start_title_edit(self) -> None:
+        tab = self._current_tab()
+        self._title_label.hide()
+        self._title_edit.setText(tab.title)
+        self._title_edit.show()
+        self._title_edit.setFocus()
+        self._title_edit.selectAll()
+
+    def _commit_title_edit(self) -> None:
+        if not self._title_edit.isVisible():
+            return
+        new_title = self._title_edit.text().strip()
+        self._title_edit.hide()
+        self._title_label.show()
+        tab = self._current_tab()
+        if new_title and new_title != tab.title:
+            tab.title = new_title
+            tab.updated_at = now_iso()
+            self._save()
+            self._refresh_all()
+
+    def _on_rename_tab_dialog(self, tab_id: str) -> None:
+        tab = self._state.find_tab(tab_id)
+        if not tab:
+            return
+        new_title, ok = QInputDialog.getText(
+            self, "重命名标签页", "请输入新的标签名称：", text=tab.title
+        )
+        if ok and new_title.strip():
+            tab.title = new_title.strip()
+            tab.updated_at = now_iso()
+            self._save()
+            self._refresh_all()
+
+    def _on_change_tab_color(self, tab_id: str, color_key: str) -> None:
+        tab = self._state.find_tab(tab_id)
+        if not tab or color_key not in PALETTES:
+            return
+        tab.color = color_key
+        tab.updated_at = now_iso()
+        self._save()
+        self._refresh_all()
+
+    def _on_move_tab(self, tab_id: str, delta: int) -> None:
+        active = self._state.active_tabs()
+        idx = next((i for i, t in enumerate(active) if t.id == tab_id), -1)
+        target = idx + delta
+        if idx < 0 or not (0 <= target < len(active)):
+            return
+        full_a = self._state.tabs.index(active[idx])
+        full_b = self._state.tabs.index(active[target])
+        self._state.tabs[full_a], self._state.tabs[full_b] = (
+            self._state.tabs[full_b],
+            self._state.tabs[full_a],
+        )
+        self._save()
+        self._refresh_all()
+
+    def _on_delete_tab(self, tab_id: str) -> None:
+        active = self._state.active_tabs()
+        if len(active) <= 1:
+            return
+        tab = self._state.find_tab(tab_id)
+        if not tab:
+            return
+        reply = QMessageBox.question(
+            self,
+            "确认删除标签页",
+            f"确定要删除标签页「{tab.title}」及其全部内容吗？",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
+        tab.deleted_at = now_iso()
+        tab.updated_at = tab.deleted_at
+        remaining = self._state.active_tabs()
+        if self._state.settings.active_tab_id == tab_id and remaining:
+            self._state.settings.active_tab_id = remaining[0].id
+        self._save()
+        self._refresh_all()
+
+    # ------------------------------------------------------------------
+    # Todo & Note content actions
+    # ------------------------------------------------------------------
+    def _on_add_todo(self, text: str) -> None:
+        tab = self._current_tab()
+        if tab.tab_type != "todo":
+            return
+        ts = now_iso()
+        tab.items.insert(0, TodoItem(text=text, created_at=ts, updated_at=ts))
+        tab.updated_at = ts
+        self._save()
+        self._refresh_all()
+
+    def _on_toggle_todo(self, item_id: str, completed: bool) -> None:
+        tab = self._current_tab()
+        item = self._state.find_item(tab.id, item_id)
+        if not item:
+            return
+        ts = now_iso()
+        item.completed = completed
+        item.completed_at = ts if completed else None
+        if completed:
+            item.reminder.snooze_until = None
+        item.updated_at = ts
+        tab.updated_at = ts
+        self._save()
+        self._refresh_all()
+
+    def _on_edit_todo(self, item_id: str, new_text: str) -> None:
+        tab = self._current_tab()
+        item = self._state.find_item(tab.id, item_id)
+        if not item:
+            return
+        ts = now_iso()
+        item.text = new_text
+        item.updated_at = ts
+        tab.updated_at = ts
+        self._save()
+        self._refresh_all()
+
+    def _on_configure_reminder(self, item_id: str) -> None:
+        tab = self._current_tab()
+        item = self._state.find_item(tab.id, item_id)
+        if not item:
+            return
+        dlg = ReminderDialog(item.text, item.reminder, self)
+        if dlg.exec_() == dlg.Accepted and dlg.result_config() is not None:
+            item.reminder = dlg.result_config()
+            ts = now_iso()
+            item.updated_at = ts
+            tab.updated_at = ts
+            self._save()
+            self._refresh_all()
+
+    def _on_delete_todo(self, item_id: str) -> None:
+        tab = self._current_tab()
+        item = self._state.find_item(tab.id, item_id)
+        if not item:
+            return
+        ts = now_iso()
+        item.deleted_at = ts
+        item.updated_at = ts
+        tab.updated_at = ts
+        self._save()
+        self._refresh_all()
+
+    def _on_clear_completed(self) -> None:
+        tab = self._current_tab()
+        ts = now_iso()
+        changed = False
+        for item in tab.active_items():
+            if item.completed and not item.reminder.is_recurring():
+                item.deleted_at = ts
+                item.updated_at = ts
+                changed = True
+        if changed:
+            tab.updated_at = ts
+            self._save()
+            self._refresh_all()
+
+    def _on_note_content_changed(self, content: str) -> None:
+        tab = self._current_tab()
+        if tab.tab_type != "note":
+            return
+        tab.content = content
+        tab.updated_at = now_iso()
+        self._save()
+
+    # ------------------------------------------------------------------
+    # Toolbar & settings controls
+    # ------------------------------------------------------------------
+    def _on_cycle_window_mode(self) -> None:
+        current = self._window_mgr.effective_mode(self._state.settings.window_mode)
+        if not self._window_mgr.supports_desktop_anchor:
+            self.show_notice(self._window_mgr.session.notice, is_wayland=True)
+            next_mode = "pinned" if current != "pinned" else "normal"
+            self.apply_window_mode(next_mode)
+            return
+        next_mode = "pinned" if current == "desktop" else "desktop"
+        self.apply_window_mode(next_mode)
+
+    def _on_toggle_lock(self) -> None:
+        self._state.settings.locked = not self._state.settings.locked
+        self._save()
+        self._refresh_all()
+
+    def _on_open_color_picker(self) -> None:
+        tab = self._current_tab()
+        popup = ColorSwatchPopup(tab.color, self)
+        popup.color_picked.connect(lambda c: self._on_change_tab_color(tab.id, c))
+        pos = self._color_btn.mapToGlobal(QPoint(-140, self._color_btn.height() + 4))
+        popup.move(pos)
+        popup.show()
+
+    def _on_open_settings_menu(self) -> None:
+        menu = QMenu(self)
+
+        # Opacity slider embedded in menu
+        op_widget = QWidget(menu)
+        op_layout = QHBoxLayout(op_widget)
+        op_layout.setContentsMargins(12, 6, 12, 6)
+        op_layout.setSpacing(8)
+        op_layout.addWidget(QLabel("透明度", op_widget))
+        slider = QSlider(Qt.Horizontal, op_widget)
+        slider.setRange(55, 100)
+        slider.setValue(int(round(self._state.settings.opacity * 100)))
+        slider.setFixedWidth(110)
+        val_lbl = QLabel(f"{slider.value()}%", op_widget)
+        val_lbl.setFixedWidth(34)
+
+        def _on_opacity_change(v: int) -> None:
+            val_lbl.setText(f"{v}%")
+            self._state.settings.opacity = round(v / 100.0, 2)
+            self.setWindowOpacity(self._state.settings.opacity)
+
+        slider.valueChanged.connect(_on_opacity_change)
+        slider.sliderReleased.connect(self._save)
+        op_layout.addWidget(slider)
+        op_layout.addWidget(val_lbl)
+
+        op_action = QWidgetAction(menu)
+        op_action.setDefaultWidget(op_widget)
+        menu.addAction(op_action)
+
+        # Font size submenu
+        font_menu = menu.addMenu("字体大小")
+        for sz in (11, 12, 13, 14, 15, 16):
+            label = f"{sz}px（默认）" if sz == 13 else f"{sz}px"
+            act = QAction(label, font_menu, checkable=True)
+            act.setChecked(self._state.settings.font_size == sz)
+            act.triggered.connect(lambda _c=False, s=sz: self._set_font_size(s))
+            font_menu.addAction(act)
+
+        menu.addSeparator()
+
+        desktop_act = QAction(
+            "贴在桌面底层"
+            if self._window_mgr.supports_desktop_anchor
+            else "贴在桌面底层（Wayland 不可用）",
+            menu,
+            checkable=True,
+        )
+        desktop_act.setEnabled(self._window_mgr.supports_desktop_anchor)
+        desktop_act.setChecked(
+            self._state.settings.window_mode == "desktop"
+            and self._window_mgr.supports_desktop_anchor
+        )
+        desktop_act.triggered.connect(lambda: self.apply_window_mode("desktop"))
+        menu.addAction(desktop_act)
+
+        pinned_act = QAction("悬浮置顶", menu, checkable=True)
+        pinned_act.setChecked(self._state.settings.window_mode == "pinned")
+        pinned_act.triggered.connect(lambda: self.apply_window_mode("pinned"))
+        menu.addAction(pinned_act)
+
+        normal_act = QAction("常规窗口", menu, checkable=True)
+        normal_act.setChecked(
+            self._window_mgr.effective_mode(self._state.settings.window_mode) == "normal"
+        )
+        normal_act.triggered.connect(lambda: self.apply_window_mode("normal"))
+        menu.addAction(normal_act)
+
+        menu.addSeparator()
+
+        autostart_act = QAction("开机自动启动", menu, checkable=True)
+        autostart_act.setChecked(is_autostart_enabled())
+        autostart_act.toggled.connect(self.set_autostart)
+        menu.addAction(autostart_act)
+
+        sound_act = QAction("提醒轻提示音", menu, checkable=True)
+        sound_act.setChecked(self._state.settings.sound_enabled)
+        sound_act.toggled.connect(self.set_sound_enabled)
+        menu.addAction(sound_act)
+
+        menu.addSeparator()
+
+        act_export = menu.addAction("导出 JSON 备份...")
+        act_export.triggered.connect(self.export_backup_dialog)
+        act_import = menu.addAction("导入 JSON 备份...")
+        act_import.triggered.connect(self.import_backup_dialog)
+
+        menu.addSeparator()
+
+        act_hide = menu.addAction("隐藏到顶部托盘 (Ctrl+H)")
+        act_hide.triggered.connect(self.hide)
+        act_quit = menu.addAction(f"退出 {APP_DISPLAY_NAME}")
+        act_quit.triggered.connect(self.quit_requested.emit)
+
+        menu.exec_(self._menu_btn.mapToGlobal(QPoint(0, self._menu_btn.height() + 4)))
+        # Ensure opacity changes made via keyboard/click are persisted
+        self._storage.save(self._state)
+
+    def _set_font_size(self, size: int) -> None:
+        self._state.settings.font_size = size
+        self._save()
+        self._refresh_all()
+
+    def set_autostart(self, enabled: bool) -> None:
+        set_autostart_enabled(enabled)
+        self.state_mutated.emit()
+
+    def set_sound_enabled(self, enabled: bool) -> None:
+        self._state.settings.sound_enabled = enabled
+        self._save()
+
+    def export_backup_dialog(self) -> None:
+        self._note_view.flush_pending()
+        default_name = str(Path.home() / "noteanchor-backup.json")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出 NoteAnchor 备份", default_name, "JSON 文件 (*.json)"
+        )
+        if not path:
+            return
+        try:
+            self._storage.export_json(self._state, Path(path))
+            self.show_notice(f"已导出备份至：{Path(path).name}")
+        except Exception as exc:
+            QMessageBox.warning(self, "导出失败", f"无法写入备份文件：\n{exc}")
+
+    def import_backup_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "导入 NoteAnchor 备份", str(Path.home()), "JSON 文件 (*.json)"
+        )
+        if not path:
+            return
+        reply = QMessageBox.question(
+            self,
+            "确认导入备份",
+            "导入备份将替换当前本地便签数据（导入前会自动为你保留一份当前数据的快照备份），是否继续？",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
+        try:
+            new_state = self._storage.import_json(Path(path))
+            self._state = new_state
+            self._refresh_all()
+            self.state_mutated.emit()
+            self.show_notice("已成功导入备份数据。")
+        except Exception as exc:
+            QMessageBox.warning(self, "导入失败", f"备份文件格式无效或已损坏：\n{exc}")
+
+    # ------------------------------------------------------------------
+    # Frameless drag & 8-direction resize
+    # ------------------------------------------------------------------
+    def _hit_test_edges(self, pos: QPoint) -> int:
+        if self._state.settings.locked:
+            return 0
+        m = self.RESIZE_MARGIN
+        edges = 0
+        if pos.x() <= m + self._tab_rail.width():
+            if pos.x() <= m:
+                edges |= 1  # left
+        if pos.x() >= self.width() - m - 4:
+            edges |= 2  # right
+        if pos.y() <= m:
+            edges |= 4  # top
+        if pos.y() >= self.height() - m - 4:
+            edges |= 8  # bottom
+        return edges
+
+    def _cursor_for_edges(self, edges: int):
+        if edges in (1 | 4, 2 | 8):
+            return Qt.SizeFDiagCursor
+        if edges in (2 | 4, 1 | 8):
+            return Qt.SizeBDiagCursor
+        if edges in (1, 2):
+            return Qt.SizeHorCursor
+        if edges in (4, 8):
+            return Qt.SizeVerCursor
+        return Qt.ArrowCursor
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self._title_label and event.type() == QEvent.MouseButtonDblClick:
+            self._start_title_edit()
+            return True
+        if obj is self._title_edit:
+            if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
+                self._title_edit.hide()
+                self._title_label.show()
+                return True
+            if event.type() == QEvent.FocusOut:
+                self._commit_title_edit()
+                return False
+        if obj in (self._header, self._title_label):
+            if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                if not self._state.settings.locked:
+                    self._dragging = True
+                    self._drag_offset = event.globalPos() - self.frameGeometry().topLeft()
+                    return True
+            elif event.type() == QEvent.MouseMove and self._dragging:
+                self.move(event.globalPos() - self._drag_offset)
+                return True
+            elif event.type() == QEvent.MouseButtonRelease and self._dragging:
+                self._dragging = False
+                self._geo_timer.start()
+                return True
+        return super().eventFilter(obj, event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton and not self._state.settings.locked:
+            edges = self._hit_test_edges(event.pos())
+            if edges:
+                self._resize_edges = edges
+                self._resize_start_global = event.globalPos()
+                self._resize_start_geo = self.geometry()
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._resize_edges and event.buttons() & Qt.LeftButton:
+            delta = event.globalPos() - self._resize_start_global
+            geo = QRect(self._resize_start_geo)
+            min_w, min_h = self.minimumWidth(), self.minimumHeight()
+            if self._resize_edges & 2:
+                geo.setWidth(max(min_w, geo.width() + delta.x()))
+            if self._resize_edges & 8:
+                geo.setHeight(max(min_h, geo.height() + delta.y()))
+            if self._resize_edges & 1:
+                new_left = min(geo.right() - min_w, geo.left() + delta.x())
+                geo.setLeft(new_left)
+            if self._resize_edges & 4:
+                new_top = min(geo.bottom() - min_h, geo.top() + delta.y())
+                geo.setTop(new_top)
+            self.setGeometry(geo)
+            event.accept()
+            return
+        edges = self._hit_test_edges(event.pos())
+        self.setCursor(self._cursor_for_edges(edges))
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._resize_edges:
+            self._resize_edges = 0
+            self._geo_timer.start()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        if not self._resize_edges:
+            self.setCursor(Qt.ArrowCursor)
+        super().leaveEvent(event)
+
+    def prepare_quit(self) -> None:
+        self._force_quit = True
+        self._note_view.flush_pending()
+        self._persist_geometry()
+        self._storage.save(self._state)
+
+    def closeEvent(self, event) -> None:
+        if self._force_quit:
+            event.accept()
+            return
+        # Closing window hides to system tray so daily reminders stay alive.
+        self._note_view.flush_pending()
+        self._persist_geometry()
+        event.ignore()
+        self.hide()

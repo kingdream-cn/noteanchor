@@ -1,0 +1,248 @@
+"""Session detection and X11 EWMH window-layer management with safe Wayland fallback."""
+
+from __future__ import annotations
+
+import ctypes
+from dataclasses import dataclass
+import os
+from typing import Optional
+
+from PyQt5.QtWidgets import QWidget
+
+_NET_WM_STATE_REMOVE = 0
+_NET_WM_STATE_ADD = 1
+_CLIENT_MESSAGE = 33
+_SUBSTRUCTURE_NOTIFY_MASK = 1 << 19
+_SUBSTRUCTURE_REDIRECT_MASK = 1 << 20
+
+
+@dataclass(frozen=True)
+class SessionInfo:
+    session_type: str  # "x11", "wayland", or "unknown"
+    is_wayland: bool
+    is_x11: bool
+    supports_desktop_anchor: bool
+    notice: str = ""
+
+
+def detect_session(env: Optional[dict] = None) -> SessionInfo:
+    """Detect real desktop compositor session (even when Qt runs under XWayland)."""
+    source = env if env is not None else os.environ
+    xdg_type = (source.get("XDG_SESSION_TYPE") or "").strip().lower()
+    wayland_display = (source.get("WAYLAND_DISPLAY") or "").strip()
+    x11_display = (source.get("DISPLAY") or "").strip()
+
+    if xdg_type == "wayland" or bool(wayland_display):
+        return SessionInfo(
+            session_type="wayland",
+            is_wayland=True,
+            is_x11=False,
+            supports_desktop_anchor=False,
+            notice=(
+                "检测到当前为 Wayland 会话：系统限制窗口固定到桌面底层与自动定位，"
+                "已自动切换为常规窗口 + 托盘模式（如需贴桌面底层，可在登录页选择 Ubuntu on Xorg）。"
+            ),
+        )
+
+    if xdg_type == "x11" or bool(x11_display):
+        return SessionInfo(
+            session_type="x11",
+            is_wayland=False,
+            is_x11=True,
+            supports_desktop_anchor=True,
+        )
+
+    return SessionInfo(
+        session_type="unknown",
+        is_wayland=False,
+        is_x11=False,
+        supports_desktop_anchor=False,
+        notice="未检测到标准 X11 会话，已使用常规窗口模式运行。",
+    )
+
+
+class _ClientMessageData(ctypes.Union):
+    _fields_ = [
+        ("b", ctypes.c_char * 20),
+        ("s", ctypes.c_short * 10),
+        ("l", ctypes.c_long * 5),
+    ]
+
+
+class _XClientMessageEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+        ("message_type", ctypes.c_ulong),
+        ("format", ctypes.c_int),
+        ("data", _ClientMessageData),
+    ]
+
+
+class _XEvent(ctypes.Union):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("xclient", _XClientMessageEvent),
+        ("pad", ctypes.c_long * 24),
+    ]
+
+
+class _X11Helper:
+    """Minimal libX11.so.6 ctypes bridge for EWMH _NET_WM_STATE messages."""
+
+    def __init__(self) -> None:
+        self._lib = None
+        try:
+            lib = ctypes.CDLL("libX11.so.6")
+            lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+            lib.XOpenDisplay.restype = ctypes.c_void_p
+
+            lib.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+            lib.XDefaultRootWindow.restype = ctypes.c_ulong
+
+            lib.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+            lib.XInternAtom.restype = ctypes.c_ulong
+
+            lib.XSendEvent.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_ulong,
+                ctypes.c_int,
+                ctypes.c_long,
+                ctypes.c_void_p,
+            ]
+            lib.XSendEvent.restype = ctypes.c_int
+
+            lib.XFlush.argtypes = [ctypes.c_void_p]
+            lib.XFlush.restype = ctypes.c_int
+
+            lib.XCloseDisplay.argtypes = [ctypes.c_void_p]
+            lib.XCloseDisplay.restype = ctypes.c_int
+
+            self._lib = lib
+        except OSError:
+            self._lib = None
+
+    @property
+    def available(self) -> bool:
+        return self._lib is not None
+
+    def send_wm_state(
+        self,
+        win_id: int,
+        action: int,
+        atom1_name: bytes,
+        atom2_name: Optional[bytes] = None,
+    ) -> bool:
+        if self._lib is None or not win_id:
+            return False
+        display = self._lib.XOpenDisplay(None)
+        if not display:
+            return False
+        try:
+            root = self._lib.XDefaultRootWindow(display)
+            net_wm_state = self._lib.XInternAtom(display, b"_NET_WM_STATE", 0)
+            atom1 = self._lib.XInternAtom(display, atom1_name, 0)
+            atom2 = self._lib.XInternAtom(display, atom2_name, 0) if atom2_name else 0
+            if not net_wm_state or not atom1:
+                return False
+
+            ev = _XEvent()
+            ev.xclient.type = _CLIENT_MESSAGE
+            ev.xclient.serial = 0
+            ev.xclient.send_event = 1
+            ev.xclient.display = display
+            ev.xclient.window = win_id
+            ev.xclient.message_type = net_wm_state
+            ev.xclient.format = 32
+            ev.xclient.data.l[0] = action
+            ev.xclient.data.l[1] = atom1
+            ev.xclient.data.l[2] = atom2
+            ev.xclient.data.l[3] = 1  # Normal application source indication
+            ev.xclient.data.l[4] = 0
+
+            mask = _SUBSTRUCTURE_REDIRECT_MASK | _SUBSTRUCTURE_NOTIFY_MASK
+            self._lib.XSendEvent(display, root, 0, mask, ctypes.byref(ev))
+            self._lib.XFlush(display)
+            return True
+        except Exception:
+            return False
+        finally:
+            self._lib.XCloseDisplay(display)
+
+
+class WindowLayerManager:
+    """Applies desktop-anchor / pinned / normal modes cleanly across X11 and Wayland."""
+
+    def __init__(self, session: Optional[SessionInfo] = None) -> None:
+        self.session = session if session is not None else detect_session()
+        self._x11 = _X11Helper() if self.session.supports_desktop_anchor else None
+
+    @property
+    def supports_desktop_anchor(self) -> bool:
+        return bool(self.session.supports_desktop_anchor and self._x11 and self._x11.available)
+
+    def effective_mode(self, requested_mode: str) -> str:
+        if not self.supports_desktop_anchor and requested_mode == "desktop":
+            return "normal"
+        if requested_mode not in ("desktop", "pinned", "normal"):
+            return "desktop" if self.supports_desktop_anchor else "normal"
+        return requested_mode
+
+    def apply(self, widget: QWidget, requested_mode: str) -> str:
+        """Apply window stacking/taskbar hints. Returns actual mode applied."""
+        mode = self.effective_mode(requested_mode)
+        if not self.supports_desktop_anchor or self._x11 is None:
+            # Wayland / non-X11: never invoke X11 EWMH hints.
+            return mode
+
+        win_id = int(widget.winId())
+        if not win_id:
+            return mode
+
+        if mode == "desktop":
+            self._x11.send_wm_state(win_id, _NET_WM_STATE_REMOVE, b"_NET_WM_STATE_ABOVE")
+            self._x11.send_wm_state(
+                win_id,
+                _NET_WM_STATE_ADD,
+                b"_NET_WM_STATE_BELOW",
+                b"_NET_WM_STATE_STICKY",
+            )
+            self._x11.send_wm_state(
+                win_id,
+                _NET_WM_STATE_ADD,
+                b"_NET_WM_STATE_SKIP_TASKBAR",
+                b"_NET_WM_STATE_SKIP_PAGER",
+            )
+        elif mode == "pinned":
+            self._x11.send_wm_state(win_id, _NET_WM_STATE_REMOVE, b"_NET_WM_STATE_BELOW")
+            self._x11.send_wm_state(
+                win_id,
+                _NET_WM_STATE_ADD,
+                b"_NET_WM_STATE_ABOVE",
+                b"_NET_WM_STATE_STICKY",
+            )
+            self._x11.send_wm_state(
+                win_id,
+                _NET_WM_STATE_ADD,
+                b"_NET_WM_STATE_SKIP_TASKBAR",
+                b"_NET_WM_STATE_SKIP_PAGER",
+            )
+        else:  # normal
+            self._x11.send_wm_state(
+                win_id,
+                _NET_WM_STATE_REMOVE,
+                b"_NET_WM_STATE_BELOW",
+                b"_NET_WM_STATE_ABOVE",
+            )
+            self._x11.send_wm_state(
+                win_id,
+                _NET_WM_STATE_REMOVE,
+                b"_NET_WM_STATE_SKIP_TASKBAR",
+                b"_NET_WM_STATE_SKIP_PAGER",
+            )
+            self._x11.send_wm_state(win_id, _NET_WM_STATE_REMOVE, b"_NET_WM_STATE_STICKY")
+
+        return mode

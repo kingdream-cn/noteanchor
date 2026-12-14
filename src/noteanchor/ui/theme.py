@@ -1,0 +1,361 @@
+"""Color palettes (6 macaron pastels + 1 dark eye-care theme) and QSS builders."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict
+
+
+@dataclass(frozen=True)
+class ThemePalette:
+    key: str
+    label: str
+    header_bg: str
+    body_bg: str
+    tab_bg: str
+    tab_active_bg: str
+    accent: str
+    text: str
+    muted: str
+    border: str
+    input_bg: str
+    hover_bg: str
+    badge_bg: str
+    badge_text: str
+    danger: str
+    is_dark: bool = False
+
+
+PALETTES: Dict[str, ThemePalette] = {
+    "sky": ThemePalette(
+        key="sky",
+        label="晴空蓝",
+        header_bg="#C3E6FA",
+        body_bg="#E7F5FE",
+        tab_bg="#64B9F2",
+        tab_active_bg="#C3E6FA",
+        accent="#2484D6",
+        text="#1E293B",
+        muted="#5B738C",
+        border="#A5D8F6",
+        input_bg="#F4FAFF",
+        hover_bg="rgba(36, 132, 214, 0.10)",
+        badge_bg="rgba(36, 132, 214, 0.13)",
+        badge_text="#1A6BB2",
+        danger="#D9485F",
+    ),
+    "lavender": ThemePalette(
+        key="lavender",
+        label="丁香紫",
+        header_bg="#DDD2FA",
+        body_bg="#F1ECFE",
+        tab_bg="#9E82F0",
+        tab_active_bg="#DDD2FA",
+        accent="#6B4CE0",
+        text="#211D38",
+        muted="#6C648F",
+        border="#C8B9F6",
+        input_bg="#F9F7FF",
+        hover_bg="rgba(107, 76, 224, 0.10)",
+        badge_bg="rgba(107, 76, 224, 0.13)",
+        badge_text="#5739C7",
+        danger="#D9485F",
+    ),
+    "butter": ThemePalette(
+        key="butter",
+        label="暖鹅黄",
+        header_bg="#FCE9AC",
+        body_bg="#FFF8DD",
+        tab_bg="#F2C94C",
+        tab_active_bg="#FCE9AC",
+        accent="#B87E00",
+        text="#33290F",
+        muted="#7D6C3E",
+        border="#F0D786",
+        input_bg="#FFFDF2",
+        hover_bg="rgba(184, 126, 0, 0.10)",
+        badge_bg="rgba(184, 126, 0, 0.13)",
+        badge_text="#966600",
+        danger="#D9485F",
+    ),
+    "mint": ThemePalette(
+        key="mint",
+        label="薄荷绿",
+        header_bg="#C3F0D8",
+        body_bg="#E8FBF0",
+        tab_bg="#5FD095",
+        tab_active_bg="#C3F0D8",
+        accent="#188A52",
+        text="#183326",
+        muted="#507A65",
+        border="#A4E3C2",
+        input_bg="#F4FDF8",
+        hover_bg="rgba(24, 138, 82, 0.10)",
+        badge_bg="rgba(24, 138, 82, 0.13)",
+        badge_text="#137042",
+        danger="#D9485F",
+    ),
+    "rose": ThemePalette(
+        key="rose",
+        label="樱花粉",
+        header_bg="#FAD3DF",
+        body_bg="#FEEEF3",
+        tab_bg="#F086AB",
+        tab_active_bg="#FAD3DF",
+        accent="#C93D70",
+        text="#361C27",
+        muted="#855A6C",
+        border="#F5B9CC",
+        input_bg="#FFF7FA",
+        hover_bg="rgba(201, 61, 112, 0.10)",
+        badge_bg="rgba(201, 61, 112, 0.13)",
+        badge_text="#A82D5B",
+        danger="#C9324A",
+    ),
+    "mist": ThemePalette(
+        key="mist",
+        label="素雅灰",
+        header_bg="#DFE5EC",
+        body_bg="#F5F7FA",
+        tab_bg="#94A3B8",
+        tab_active_bg="#DFE5EC",
+        accent="#475569",
+        text="#1E293B",
+        muted="#64748B",
+        border="#CBD5E1",
+        input_bg="#FFFFFF",
+        hover_bg="rgba(71, 85, 105, 0.10)",
+        badge_bg="rgba(71, 85, 105, 0.12)",
+        badge_text="#334155",
+        danger="#D9485F",
+    ),
+    "charcoal": ThemePalette(
+        key="charcoal",
+        label="护眼深灰",
+        header_bg="#262C37",
+        body_bg="#1E232D",
+        tab_bg="#495468",
+        tab_active_bg="#262C37",
+        accent="#7AA2F7",
+        text="#E6ECF5",
+        muted="#8E9AB0",
+        border="#353E4F",
+        input_bg="#282F3C",
+        hover_bg="rgba(122, 162, 247, 0.16)",
+        badge_bg="rgba(122, 162, 247, 0.18)",
+        badge_text="#A6C1FA",
+        danger="#F7768E",
+        is_dark=True,
+    ),
+}
+
+PALETTE_ORDER = ("sky", "lavender", "butter", "mint", "rose", "mist", "charcoal")
+
+
+def get_palette(color_key: str) -> ThemePalette:
+    return PALETTES.get(color_key, PALETTES["sky"])
+
+
+def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
+    small_font = max(10, font_size - 2)
+    return f"""
+    QFrame#cardContainer {{
+        background-color: {p.body_bg};
+        border: 1px solid {p.border};
+        border-top-right-radius: 12px;
+        border-bottom-right-radius: 12px;
+        border-bottom-left-radius: 10px;
+        border-top-left-radius: 2px;
+    }}
+    QFrame#headerBar {{
+        background-color: {p.header_bg};
+        border-top-right-radius: 11px;
+        border-top-left-radius: 1px;
+        border-bottom: 1px solid {p.border};
+    }}
+    QLabel#headerTitle {{
+        color: {p.text};
+        font-size: {font_size + 1}px;
+        font-weight: 600;
+        padding: 2px 4px;
+        background: transparent;
+    }}
+    QLineEdit#headerTitleEdit {{
+        color: {p.text};
+        background-color: {p.input_bg};
+        border: 1px solid {p.accent};
+        border-radius: 5px;
+        font-size: {font_size + 1}px;
+        font-weight: 600;
+        padding: 1px 6px;
+    }}
+    QToolButton.headerBtn {{
+        background: transparent;
+        border: none;
+        border-radius: 6px;
+        padding: 4px;
+    }}
+    QToolButton.headerBtn:hover {{
+        background-color: {p.hover_bg};
+    }}
+    QToolButton.headerBtn[active="true"] {{
+        background-color: {p.badge_bg};
+    }}
+    QToolButton.headerBtn:disabled {{
+        opacity: 0.45;
+    }}
+    QFrame#noticeBanner {{
+        background-color: {p.badge_bg};
+        border-bottom: 1px solid {p.border};
+    }}
+    QLabel#noticeText {{
+        color: {p.text};
+        font-size: {small_font}px;
+        background: transparent;
+    }}
+    QLineEdit#quickAddInput {{
+        background-color: {p.input_bg};
+        color: {p.text};
+        border: 1px solid {p.border};
+        border-radius: 8px;
+        padding: 6px 10px;
+        font-size: {font_size}px;
+        selection-background-color: {p.accent};
+        selection-color: #FFFFFF;
+    }}
+    QLineEdit#quickAddInput:focus {{
+        border: 1px solid {p.accent};
+    }}
+    QToolButton#quickAddBtn {{
+        background-color: {p.accent};
+        border: none;
+        border-radius: 8px;
+        padding: 5px;
+    }}
+    QToolButton#quickAddBtn:hover {{
+        background-color: {p.tab_bg};
+    }}
+    QPlainTextEdit#noteEditor {{
+        background-color: transparent;
+        color: {p.text};
+        border: none;
+        font-size: {font_size}px;
+        selection-background-color: {p.accent};
+        selection-color: #FFFFFF;
+        padding: 8px 10px;
+    }}
+    QScrollArea#todoScroll {{
+        background: transparent;
+        border: none;
+    }}
+    QWidget#todoListContent {{
+        background: transparent;
+    }}
+    QFrame.todoRow {{
+        background: transparent;
+        border-radius: 8px;
+    }}
+    QFrame.todoRow:hover {{
+        background-color: {p.hover_bg};
+    }}
+    QLabel.todoText {{
+        color: {p.text};
+        font-size: {font_size}px;
+        background: transparent;
+    }}
+    QLabel.todoTextCompleted {{
+        color: {p.muted};
+        font-size: {font_size}px;
+        text-decoration: line-through;
+        background: transparent;
+    }}
+    QLineEdit.todoInlineEdit {{
+        background-color: {p.input_bg};
+        color: {p.text};
+        border: 1px solid {p.accent};
+        border-radius: 5px;
+        padding: 2px 6px;
+        font-size: {font_size}px;
+    }}
+    QPushButton.reminderBadge {{
+        background-color: {p.badge_bg};
+        color: {p.badge_text};
+        border: none;
+        border-radius: 9px;
+        padding: 1px 7px;
+        font-size: {small_font}px;
+        text-align: left;
+    }}
+    QPushButton.reminderBadge:hover {{
+        background-color: {p.hover_bg};
+    }}
+    QPushButton.reminderBadgeOverdue {{
+        background-color: rgba(217, 72, 95, 0.16);
+        color: {p.danger};
+        border: none;
+        border-radius: 9px;
+        padding: 1px 7px;
+        font-size: {small_font}px;
+        font-weight: 600;
+        text-align: left;
+    }}
+    QToolButton.rowActionBtn {{
+        background: transparent;
+        border: none;
+        border-radius: 5px;
+        padding: 3px;
+    }}
+    QToolButton.rowActionBtn:hover {{
+        background-color: {p.hover_bg};
+    }}
+    QLabel#completedDivider {{
+        color: {p.muted};
+        font-size: {small_font}px;
+        padding: 6px 6px 2px 6px;
+        background: transparent;
+    }}
+    QLabel#emptyHint {{
+        color: {p.muted};
+        font-size: {font_size}px;
+        background: transparent;
+    }}
+    QFrame#footerBar {{
+        background: transparent;
+        border-top: 1px solid {p.border};
+    }}
+    QLabel#footerStatus {{
+        color: {p.muted};
+        font-size: {small_font}px;
+        background: transparent;
+    }}
+    QPushButton#clearCompletedBtn {{
+        background: transparent;
+        color: {p.accent};
+        border: none;
+        font-size: {small_font}px;
+        padding: 2px 6px;
+        border-radius: 5px;
+    }}
+    QPushButton#clearCompletedBtn:hover {{
+        background-color: {p.hover_bg};
+    }}
+    QScrollBar:vertical {{
+        background: transparent;
+        width: 6px;
+        margin: 2px 1px 2px 0px;
+    }}
+    QScrollBar::handle:vertical {{
+        background: {p.border};
+        border-radius: 3px;
+        min-height: 24px;
+    }}
+    QScrollBar::handle:vertical:hover {{
+        background: {p.muted};
+    }}
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+        height: 0px;
+    }}
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+        background: transparent;
+    }}
+    """

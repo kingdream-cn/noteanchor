@@ -1,0 +1,68 @@
+name: Test and Build Debian Package
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            python3 \
+            python3-pyqt5 \
+            python3-pyqt5.qtsvg \
+            python3-pytest \
+            libnotify-bin \
+            libx11-6 \
+            xvfb
+
+      - name: Run unit tests
+        run: |
+          xvfb-run -a pytest -v
+
+      - name: Build .deb package
+        run: |
+          chmod +x scripts/build_deb.sh
+          ./scripts/build_deb.sh
+          dpkg-deb --info dist/noteanchor_*_all.deb
+          dpkg-deb --contents dist/noteanchor_*_all.deb
+
+      - name: Verify clean .deb installation and runtime smoke check
+        run: |
+          sudo apt-get install -y ./dist/noteanchor_*_all.deb
+          noteanchor --version
+          noteanchor --check-deps
+          (cd dist && sha256sum noteanchor_*_all.deb > SHA256SUMS)
+          sudo apt-get remove -y noteanchor
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: noteanchor-deb
+          path: |
+            dist/noteanchor_*_all.deb
+            dist/SHA256SUMS
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/noteanchor_*_all.deb
+            dist/SHA256SUMS
