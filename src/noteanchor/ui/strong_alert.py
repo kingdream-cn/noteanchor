@@ -17,6 +17,11 @@ from PyQt5.QtWidgets import (
 
 from noteanchor import APP_DISPLAY_NAME
 from noteanchor.icons import svg_icon
+from noteanchor.window_manager import (
+    detect_session,
+    is_native_wayland_qt,
+    try_start_system_move,
+)
 
 
 class StrongAlertDialog(QWidget):
@@ -204,6 +209,9 @@ class StrongAlertDialog(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
+            if (is_native_wayland_qt() or detect_session().is_wayland) and try_start_system_move(self):
+                event.accept()
+                return
             self._drag_pos = event.globalPos() - self.frameGeometry().topLeft()
             event.accept()
 

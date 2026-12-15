@@ -7,7 +7,8 @@ from dataclasses import dataclass
 import os
 from typing import Optional
 
-from PyQt5.QtWidgets import QWidget
+from PyQt5.QtCore import Qt
+from PyQt5.QtWidgets import QApplication, QWidget
 
 _NET_WM_STATE_REMOVE = 0
 _NET_WM_STATE_ADD = 1
@@ -59,6 +60,53 @@ def detect_session(env: Optional[dict] = None) -> SessionInfo:
         supports_desktop_anchor=False,
         notice="未检测到标准 X11 会话，已使用常规窗口模式运行。",
     )
+
+
+def is_native_wayland_qt() -> bool:
+    """Return True when Qt itself is using a Wayland QPA backend."""
+    app = QApplication.instance()
+    if app is None:
+        return False
+    return (app.platformName() or "").strip().lower().startswith("wayland")
+
+
+def edge_mask_to_qt_edges(edges_mask: int) -> Qt.Edges:
+    """Convert internal 4-bit edge mask (1=L, 2=R, 4=T, 8=B) into Qt.Edges."""
+    qt_edges = Qt.Edges()
+    if edges_mask & 1:
+        qt_edges |= Qt.LeftEdge
+    if edges_mask & 2:
+        qt_edges |= Qt.RightEdge
+    if edges_mask & 4:
+        qt_edges |= Qt.TopEdge
+    if edges_mask & 8:
+        qt_edges |= Qt.BottomEdge
+    return qt_edges
+
+
+def try_start_system_move(widget: QWidget) -> bool:
+    """Request compositor-managed interactive move (required on native Wayland)."""
+    wh = widget.windowHandle()
+    if wh is None or not hasattr(wh, "startSystemMove"):
+        return False
+    try:
+        return bool(wh.startSystemMove())
+    except Exception:
+        return False
+
+
+def try_start_system_resize(widget: QWidget, edges_mask: int) -> bool:
+    """Request compositor-managed interactive resize (required on native Wayland)."""
+    qt_edges = edge_mask_to_qt_edges(edges_mask)
+    if not qt_edges:
+        return False
+    wh = widget.windowHandle()
+    if wh is None or not hasattr(wh, "startSystemResize"):
+        return False
+    try:
+        return bool(wh.startSystemResize(qt_edges))
+    except Exception:
+        return False
 
 
 class _ClientMessageData(ctypes.Union):
@@ -183,6 +231,11 @@ class WindowLayerManager:
     @property
     def supports_desktop_anchor(self) -> bool:
         return bool(self.session.supports_desktop_anchor and self._x11 and self._x11.available)
+
+    @property
+    def prefers_system_move_resize(self) -> bool:
+        """True on Wayland sessions / Wayland QPA where client move() is ignored by compositors."""
+        return bool(self.session.is_wayland or is_native_wayland_qt())
 
     def effective_mode(self, requested_mode: str) -> str:
         if not self.supports_desktop_anchor and requested_mode == "desktop":

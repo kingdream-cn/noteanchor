@@ -4,7 +4,7 @@
 
 # NoteAnchor 锚记
 
-**轻量级 Ubuntu 桌面便签与每日任务提醒工具（v0.5.1）**
+**轻量级 Ubuntu 桌面便签与每日任务提醒工具（v0.5.2）**
 
 把今日待办、日历未来排期、长期任务进度、Markdown 预览便签与每日总结牢牢锚定在你的 Linux 桌面上
 
@@ -43,10 +43,11 @@
 > 📝 **总结功能定位说明**：总结弹窗用于根据已完成待办、推进中的长期任务与未来计划，**快速生成简略概览与提纲草稿**并支持 Markdown 预览排版，帮你省去从零回忆与整理格式的时间；具体项目细节、数据结论与反思仍需你在此基础上自行补充完善。
 
 <details>
-<summary>查看完整版本演进记录（v0.1.0 → v0.5.1）</summary>
+<summary>查看完整版本演进记录（v0.1.0 → v0.5.2）</summary>
 
 | 版本 | 核心更新 |
 | :--- | :--- |
+| **v0.5.2** | 修复原生 Wayland（GNOME）下无边框主窗与强提醒弹窗无法拖拽/边缘缩放的问题，改用 `QWindow.startSystemMove()` / `startSystemResize()` 原生交由合成器接管，保留双击重命名与锁定 |
 | **v0.5.1** | 新增轻量级 GitHub Releases 版本更新提醒（顶栏/托盘小圆点图标、24 小时节流 + 防限流 302 回退、懒加载更新详情弹窗与一键复制升级命令、忽略此版本与开关） |
 | **v0.5.0** | 新增迷你日历任意未来日期排期与当日任务预览、纯原生零依赖 Markdown 语法高亮与「编辑 / 预览」切换（覆盖普通便签与每日/每周总结，支持提示卡片），修复 `.deb` 乱码并补齐 AppStream / 版权 / PNG 图标与 Release 说明 |
 | **v0.4.0** | 新增「明日计划」同页折叠区与次日零点自动升入今日、长期任务「百分比 / 目标计数」双模式进度条（满 100% 自动勾选完成），并全面联动每日/每周总结与托盘摘要 |
@@ -117,7 +118,7 @@
 | **进程私有内存 (`RssAnon`)** | **~35 MB** | 摊算系统共享库 `PSS` 约 59 MB，二级弹窗（总结 / 日历 / 进度）懒加载零常驻开销 |
 | **静默期调度开销** | **事件驱动零轮询** | 单次 `QTimer` 精准唤醒 + systemd-logind D-Bus 休眠恢复重检 |
 | **X11 / Wayland 兼容** | **双会话安全适配** | X11 支持贴桌面底层；Wayland 自动禁用受限项并提示，其余功能完整可用 |
-| **自动化测试** | **42/42 通过** | 覆盖存储自愈、日历未来排期/跨天升今日、长期进度条、Markdown 渲染与预览、版本检测与回退、循环调度、单实例锁、Wayland 降级、拖拽排序、搜索、撤销与总结 |
+| **自动化测试** | **44/44 通过** | 覆盖存储自愈、日历未来排期/跨天升今日、长期进度条、Markdown 渲染与预览、版本检测与回退、循环调度、单实例锁、Wayland 降级与系统级拖拽缩放、拖拽排序、搜索、撤销与总结 |
 
 ---
 
@@ -125,10 +126,10 @@
 
 ### 1. 团队新装或从旧版平滑升级（保留全部便签数据）
 
-前往本仓库 **[Releases](https://github.com/kingdream-cn/noteanchor/releases/latest)** 下载最新的 `noteanchor_0.5.1_all.deb`，在终端执行：
+前往本仓库 **[Releases](https://github.com/kingdream-cn/noteanchor/releases/latest)** 下载最新的 `noteanchor_0.5.2_all.deb`，在终端执行：
 
 ```bash
-sudo apt install ./noteanchor_0.5.1_all.deb
+sudo apt install ./noteanchor_0.5.2_all.deb
 ```
 
 > ⚠️ 请使用 `sudo apt install ./xxx.deb`（而不是裸用 `dpkg -i`），`apt` 会自动从 Ubuntu 官方源安装 `python3-pyqt5`、`python3-pyqt5.qtsvg`、`libnotify-bin` 等运行依赖。若之前正在运行旧版，升级后在顶部托盘右键退出再重新打开即可生效，本地任务与便签数据会自动保留。
@@ -168,7 +169,7 @@ pytest -v
 更新 `src/noteanchor/__init__.py` 与 `pyproject.toml` 中的版本号并提交后，推送 `v*` 标签即可自动跑完测试、在干净的 Ubuntu 24.04 环境中实装验包，并自动生成 GitHub Release：
 
 ```bash
-git tag v0.5.1
+git tag v0.5.2
 git push origin main --tags
 ```
 
@@ -196,7 +197,7 @@ noteanchor/
 ├── packaging/debian/        # .deb 元数据、AppStream、版权声明、桌面入口与图标
 ├── scripts/                 # build_deb.sh / run_dev.sh
 ├── docs/screenshots/        # README 真机实测截图
-├── tests/                   # pytest 单元测试（42 项）
+├── tests/                   # pytest 单元测试（44 项）
 └── .github/workflows/       # GitHub Actions 测试 + 打包 + 实装验包 + 自动发版
 ```
 
@@ -213,7 +214,7 @@ noteanchor/
 - [x] **v0.2.0**：误删 5 秒撤销提示条、左侧标签拖拽排序与滚轮切页、托盘实时状态摘要、`Ctrl+F` 全局搜索与提醒汇总
 - [x] **v0.3.0 / v0.3.1**：纯本地「每日 / 每周总结草稿」、90 天静默留档、Markdown 骨架 / 极简一段话切换、草稿自动保存与无损追加、`noteanchor --summary` 全入口打通
 - [x] **v0.4.0**：明日计划同页分区与零点自动升入今日、长期任务「百分比 / 计数」双模式进度条（满 100% 自动勾选）与总结联动
-- [x] **v0.5.0 / v0.5.1**：迷你日历任意未来日期排期、纯原生 Markdown 语法高亮与效果预览（便签 + 总结窗）、完善 `.deb` 元数据与轻量新版本更新提醒小图标
+- [x] **v0.5.0 ~ v0.5.2**：迷你日历任意未来日期排期、纯原生 Markdown 语法高亮与效果预览（便签 + 总结窗）、完善 `.deb` 元数据、轻量新版本更新提醒小图标、原生 Wayland 拖拽与边缘缩放适配
 - [ ] **v0.6.0**：基于已预留的 `id / updated_at / deleted_at` 字段，探索轻量多机/团队共享同步能力
 
 ---

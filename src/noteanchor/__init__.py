@@ -1,6 +1,6 @@
 """NoteAnchor (锚记) - Lightweight Ubuntu desktop sticky notes & daily reminders."""
 
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 
 APP_ID = "noteanchor"
 APP_DISPLAY_NAME = "NoteAnchor 锚记"

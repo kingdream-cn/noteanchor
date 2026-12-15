@@ -55,6 +55,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.5.2" date="2026-12-15">
+      <description>
+        <p>Fix frameless window dragging and edge resizing on native Wayland compositors (GNOME Mutter) via QWindow.startSystemMove() and startSystemResize().</p>
+        <p xml:lang="zh_CN">修复原生 Wayland（GNOME Mutter）会话下无边框窗口无法拖拽与边缘缩放的问题：改用 Qt 原生 startSystemMove / startSystemResize 交由桌面合成器接管，零内存增长且保留双击重命名与窗口锁定。</p>
+      </description>
+    </release>
     <release version="0.5.1" date="2026-12-15">
       <description>
         <p>Lightweight optional GitHub Releases update notification badge in header and tray, lazy update details dialog with Markdown changelog and 1-click upgrade command.</p>

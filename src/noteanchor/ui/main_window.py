@@ -49,7 +49,11 @@ from noteanchor.ui.search_view import SearchView
 from noteanchor.ui.tab_rail import TabRail
 from noteanchor.ui.theme import PALETTE_ORDER, PALETTES, build_card_stylesheet, get_palette
 from noteanchor.ui.todo_view import TodoView
-from noteanchor.window_manager import WindowLayerManager
+from noteanchor.window_manager import (
+    WindowLayerManager,
+    try_start_system_move,
+    try_start_system_resize,
+)
 
 if TYPE_CHECKING:
     from noteanchor.updater import UpdateInfo
@@ -138,9 +142,11 @@ class MainWindow(QWidget):
         # Drag / resize tracking
         self._dragging = False
         self._drag_offset = QPoint()
+        self._drag_press_local: Optional[QPoint] = None
         self._resize_edges = 0
         self._resize_start_global = QPoint()
         self._resize_start_geo = QRect()
+        self._geo_ready = False
 
         # Debounced geometry persistence
         self._geo_timer = QTimer(self)
@@ -174,6 +180,7 @@ class MainWindow(QWidget):
         self._build_ui()
         self._setup_shortcuts()
         self._restore_geometry()
+        self._geo_ready = True
         self._refresh_all()
 
         # Display either recovery notice or one-time Wayland notice if applicable.
@@ -1391,14 +1398,36 @@ class MainWindow(QWidget):
         if obj in (self._header, self._title_label):
             if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
                 if not self._state.settings.locked:
+                    if (
+                        obj is self._header
+                        and self._window_mgr.prefers_system_move_resize
+                        and try_start_system_move(self)
+                    ):
+                        return True
                     self._dragging = True
                     self._drag_offset = event.globalPos() - self.frameGeometry().topLeft()
+                    self._drag_press_local = obj.mapTo(self, event.pos())
                     return True
             elif event.type() == QEvent.MouseMove and self._dragging:
+                if not (event.buttons() & Qt.LeftButton):
+                    self._dragging = False
+                    self._drag_press_local = None
+                    return False
+                if self._window_mgr.prefers_system_move_resize:
+                    cur_local = obj.mapTo(self, event.pos())
+                    origin = self._drag_press_local if self._drag_press_local is not None else cur_local
+                    if (cur_local - origin).manhattanLength() >= 4:
+                        if try_start_system_move(self):
+                            self._dragging = False
+                            self._drag_press_local = None
+                            return True
+                        self.move(event.globalPos() - self._drag_offset)
+                    return True
                 self.move(event.globalPos() - self._drag_offset)
                 return True
             elif event.type() == QEvent.MouseButtonRelease and self._dragging:
                 self._dragging = False
+                self._drag_press_local = None
                 self._geo_timer.start()
                 return True
         return super().eventFilter(obj, event)
@@ -1407,6 +1436,12 @@ class MainWindow(QWidget):
         if event.button() == Qt.LeftButton and not self._state.settings.locked:
             edges = self._hit_test_edges(event.pos())
             if edges:
+                if (
+                    self._window_mgr.prefers_system_move_resize
+                    and try_start_system_resize(self, edges)
+                ):
+                    event.accept()
+                    return
                 self._resize_edges = edges
                 self._resize_start_global = event.globalPos()
                 self._resize_start_geo = self.geometry()
@@ -1443,6 +1478,16 @@ class MainWindow(QWidget):
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        if self._geo_ready and self.isVisible() and not self._dragging and not self._resize_edges:
+            self._geo_timer.start()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._geo_ready and self.isVisible() and not self._dragging and not self._resize_edges:
+            self._geo_timer.start()
 
     def leaveEvent(self, event) -> None:
         if not self._resize_edges:
