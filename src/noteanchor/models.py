@@ -466,6 +466,9 @@ class AppSettings:
     sound_enabled: bool = True
     active_tab_id: Optional[str] = None
     wayland_notice_dismissed: bool = False
+    auto_check_updates: bool = True
+    last_update_check_at: Optional[str] = None
+    ignored_update_version: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -480,6 +483,9 @@ class AppSettings:
             "sound_enabled": bool(self.sound_enabled),
             "active_tab_id": self.active_tab_id,
             "wayland_notice_dismissed": bool(self.wayland_notice_dismissed),
+            "auto_check_updates": bool(self.auto_check_updates),
+            "last_update_check_at": self.last_update_check_at,
+            "ignored_update_version": self.ignored_update_version,
         }
 
     @classmethod
@@ -502,6 +508,12 @@ class AppSettings:
         active_tab_id = raw.get("active_tab_id")
         if active_tab_id is not None and not isinstance(active_tab_id, str):
             active_tab_id = None
+        last_update_check_at = raw.get("last_update_check_at")
+        if last_update_check_at is not None and not isinstance(last_update_check_at, str):
+            last_update_check_at = None
+        ignored_update_version = raw.get("ignored_update_version")
+        if ignored_update_version is not None and not isinstance(ignored_update_version, str):
+            ignored_update_version = None
         return cls(
             x=x,
             y=y,
@@ -514,6 +526,9 @@ class AppSettings:
             sound_enabled=bool(raw.get("sound_enabled", True)),
             active_tab_id=active_tab_id,
             wayland_notice_dismissed=bool(raw.get("wayland_notice_dismissed", False)),
+            auto_check_updates=bool(raw.get("auto_check_updates", True)),
+            last_update_check_at=last_update_check_at,
+            ignored_update_version=ignored_update_version,
         )
 
 

@@ -266,7 +266,8 @@ def test_note_view_and_summary_dialog_markdown_preview(tmp_path: Path) -> None:
 
 def test_packaging_metadata_v050_integrity() -> None:
     root = Path(__file__).resolve().parents[1]
-    assert noteanchor.__version__ == "0.5.0"
+    pyproject_text = (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert f'version = "{noteanchor.__version__}"' in pyproject_text
 
     control_text = (root / "packaging/debian/control.in").read_text(encoding="utf-8")
     # Pure ASCII ensures Ubuntu App Center never mangles characters into "???"
@@ -279,7 +280,7 @@ def test_packaging_metadata_v050_integrity() -> None:
     comp = tree.getroot()
     assert comp.findtext("project_license") == "MIT"
     releases = [r.attrib.get("version") for r in comp.findall("./releases/release")]
-    assert "0.5.0" in releases
+    assert noteanchor.__version__ in releases
 
     copyright_path = root / "packaging/debian/copyright"
     assert "License: MIT" in copyright_path.read_text(encoding="utf-8")

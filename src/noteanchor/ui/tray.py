@@ -8,7 +8,7 @@ from PyQt5.QtCore import QObject, pyqtSignal
 from PyQt5.QtWidgets import QAction, QActionGroup, QMenu, QSystemTrayIcon
 
 from noteanchor import APP_DISPLAY_NAME
-from noteanchor.icons import app_icon
+from noteanchor.icons import app_icon, svg_icon
 
 
 class TrayController(QObject):
@@ -16,6 +16,7 @@ class TrayController(QObject):
     quick_todo_requested = pyqtSignal()
     search_requested = pyqtSignal()
     summary_requested = pyqtSignal()
+    update_requested = pyqtSignal()
     mode_selected = pyqtSignal(str)  # "desktop", "pinned", "normal"
     autostart_toggled = pyqtSignal(bool)
     sound_toggled = pyqtSignal(bool)
@@ -40,6 +41,12 @@ class TrayController(QObject):
         self._act_status = QAction(f"{APP_DISPLAY_NAME} · 就绪", menu)
         self._act_status.setEnabled(False)
         menu.addAction(self._act_status)
+
+        self._act_update = QAction("", menu)
+        self._act_update.triggered.connect(self.update_requested.emit)
+        self._act_update.setVisible(False)
+        menu.addAction(self._act_update)
+
         menu.addSeparator()
 
         self._act_toggle = menu.addAction("显示 / 隐藏便签")
@@ -119,6 +126,14 @@ class TrayController(QObject):
     def update_summary(self, tooltip_text: str, menu_label: str) -> None:
         self._tray.setToolTip(tooltip_text)
         self._act_status.setText(f"● {menu_label}")
+
+    def set_update_available(self, version: Optional[str]) -> None:
+        if version:
+            self._act_update.setIcon(svg_icon("update_badge", "#4F7DF3", 15))
+            self._act_update.setText(f"发现新版本 v{version}（点击查看）")
+            self._act_update.setVisible(True)
+        else:
+            self._act_update.setVisible(False)
 
     def sync_state(
         self,

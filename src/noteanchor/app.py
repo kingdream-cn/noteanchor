@@ -180,6 +180,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         scheduler.reschedule()
 
     window.state_mutated.connect(_on_state_mutated)
+    window.update_available_changed.connect(
+        lambda info: tray.set_update_available(info.latest_version if info else None)
+    )
 
     def _shutdown() -> None:
         scheduler.stop()
@@ -196,6 +199,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     tray.quick_todo_requested.connect(window.focus_quick_entry)
     tray.search_requested.connect(lambda: window.open_search("all", bring_to_front=True))
     tray.summary_requested.connect(window.open_summary)
+    tray.update_requested.connect(window.open_update_dialog)
     tray.mode_selected.connect(lambda mode: window.apply_window_mode(mode))
     tray.autostart_toggled.connect(window.set_autostart)
     tray.sound_toggled.connect(window.set_sound_enabled)
@@ -248,6 +252,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         QTimer.singleShot(80, window.open_summary)
 
     scheduler.start()
+    window.schedule_auto_update_check(delay_ms=15_000)
     try:
         return qt_app.exec_()
     finally:

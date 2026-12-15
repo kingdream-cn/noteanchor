@@ -20,6 +20,7 @@ src/noteanchor/
 ├── search.py           # Pure Python (no Qt) cross-tab search & chronological reminder aggregation
 ├── summary.py          # Pure Python (no Qt) daily/weekly brief draft generator & non-duplicating append
 ├── markdown_render.py  # Pure Python (no Qt) lightweight Markdown-to-HTML renderer with callout cards
+├── updater.py          # Pure Python (no Qt) throttled GitHub Releases checker with 302 redirect fallback
 ├── scheduler.py        # Event-driven QTimer + PrepareForSleep D-Bus + notify-send / gentle sound
 ├── single_instance.py  # Kernel fcntl.flock ($XDG_RUNTIME_DIR) + QLocalServer/QLocalSocket IPC
 ├── window_manager.py   # Real X11/Wayland session detection + ctypes libX11.so.6 EWMH hints
@@ -35,6 +36,7 @@ src/noteanchor/
     ├── markdown_widgets.py # Lightweight QSyntaxHighlighter + QTextBrowser Markdown preview widget
     ├── search_view.py  # Ctrl+F cross-tab search & all-reminders view
     ├── summary_dialog.py # Lazy-loaded, WA_DeleteOnClose daily/weekly draft dialog with Markdown preview
+    ├── update_dialog.py  # Lazy-loaded, WA_DeleteOnClose release notes & 1-click upgrade command dialog
     ├── progress_dialog.py # Lazy-loaded modal for configuring percent/steps long-term progress
     ├── reminder_dialog.py # Reminder rule configuration dialog
     ├── strong_alert.py # Center-screen floating strong reminder modal (Complete / Snooze 10m / Dismiss)
@@ -65,7 +67,7 @@ src/noteanchor/
    - Clearing/deleting completed items must NOT delete `daily_logs` entries; only explicit unchecking (`unrecord_completion`) removes today's entry.
 
 6. **Pure-Python domain logic**:
-   - Keep `models.py`, `storage.py`, `recurrence.py`, `search.py`, `summary.py`, and `markdown_render.py` free of PyQt5 imports so core logic stays fast, deterministic, and easy to unit test with local timezone timestamps (`datetime.now().astimezone()`).
+   - Keep `models.py`, `storage.py`, `recurrence.py`, `search.py`, `summary.py`, `markdown_render.py`, and `updater.py` free of PyQt5 imports so core logic stays fast, deterministic, and easy to unit test with local timezone timestamps (`datetime.now().astimezone()`).
 
 ## 4. Development, Verification & Release Checklist
 

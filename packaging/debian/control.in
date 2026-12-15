@@ -21,4 +21,4 @@ Description: Lightweight Ubuntu desktop sticky notes, calendar tasks & Markdown 
   * Local-time recurring reminders (once/daily/workdays/weekly) & strong alerts
   * Desktop-layer anchoring on X11 with graceful Wayland fallback
   * Kernel-lock single instance, atomic JSON writes & auto-recovery backups
-  * Ubuntu top-bar system tray controls and optional autostart
+  * Ubuntu top-bar system tray controls, optional autostart & release update badge

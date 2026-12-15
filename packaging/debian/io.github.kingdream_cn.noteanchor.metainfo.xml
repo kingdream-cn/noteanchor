@@ -55,6 +55,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.5.1" date="2026-12-15">
+      <description>
+        <p>Lightweight optional GitHub Releases update notification badge in header and tray, lazy update details dialog with Markdown changelog and 1-click upgrade command.</p>
+        <p xml:lang="zh_CN">新增轻量级新版本提醒小图标（顶栏与托盘按需显示）、24 小时节流后台检测与防限流回退，点击可查看 Markdown 更新日志、打开下载页或一键复制升级命令。</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-15">
       <description>
         <p>Mini calendar scheduling for any future date, lightweight native Markdown syntax highlighting and preview for notes and summaries, plus improved Debian package metadata.</p>

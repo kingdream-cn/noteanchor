@@ -151,6 +151,17 @@ _ICON_TEMPLATES = {
       <path d="M12 20h9"/>
       <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
     </svg>""",
+    "update": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9"/>
+      <polyline points="8.5 12 12 8.5 15.5 12"/>
+      <line x1="12" y1="15.5" x2="12" y2="8.5"/>
+    </svg>""",
+    "update_badge": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="11.5" cy="12.5" r="8.5"/>
+      <polyline points="8.2 12.5 11.5 9.2 14.8 12.5"/>
+      <line x1="11.5" y1="15.8" x2="11.5" y2="9.2"/>
+      <circle cx="19" cy="5.5" r="3.4" fill="#EF4444" stroke="#FFFFFF" stroke-width="1.2"/>
+    </svg>""",
 }
 
 

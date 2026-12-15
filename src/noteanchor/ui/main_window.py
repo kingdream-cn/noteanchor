@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from datetime import timedelta
 from pathlib import Path
-from typing import List, Optional
+import threading
+from typing import TYPE_CHECKING, List, Optional
 
-from PyQt5.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (
     QAction,
@@ -29,7 +30,7 @@ from PyQt5.QtWidgets import (
     QWidgetAction,
 )
 
-from noteanchor import APP_DISPLAY_NAME
+from noteanchor import APP_DISPLAY_NAME, __version__
 from noteanchor.autostart import is_autostart_enabled, set_autostart_enabled
 from noteanchor.icons import app_icon, svg_icon
 from noteanchor.models import (
@@ -49,6 +50,15 @@ from noteanchor.ui.tab_rail import TabRail
 from noteanchor.ui.theme import PALETTE_ORDER, PALETTES, build_card_stylesheet, get_palette
 from noteanchor.ui.todo_view import TodoView
 from noteanchor.window_manager import WindowLayerManager
+
+if TYPE_CHECKING:
+    from noteanchor.updater import UpdateInfo
+
+
+class _UpdateCheckBridge(QObject):
+    """Thread-safe signal bridge delivering one-shot update check results to the GUI thread."""
+
+    finished = pyqtSignal(object, object, bool)  # (UpdateInfo | None, error | None, is_manual)
 
 
 class ColorSwatchPopup(QFrame):
@@ -106,6 +116,7 @@ class MainWindow(QWidget):
 
     state_mutated = pyqtSignal()
     quit_requested = pyqtSignal()
+    update_available_changed = pyqtSignal(object)  # UpdateInfo or None
 
     RESIZE_MARGIN = 6
 
@@ -147,6 +158,11 @@ class MainWindow(QWidget):
 
         self._search_open = False
         self._summary_dialog = None
+        self._update_dialog = None
+        self._available_update: Optional[UpdateInfo] = None
+        self._update_check_in_flight = False
+        self._update_bridge = _UpdateCheckBridge(self)
+        self._update_bridge.finished.connect(self._on_update_check_finished)
 
         self.setWindowTitle(APP_DISPLAY_NAME)
         self.setWindowIcon(app_icon(64))
@@ -220,6 +236,11 @@ class MainWindow(QWidget):
         self._header.installEventFilter(self)
         self._title_label.installEventFilter(self)
         self._title_edit.installEventFilter(self)
+
+        self._update_btn = self._make_header_btn("")
+        self._update_btn.clicked.connect(self.open_update_dialog)
+        self._update_btn.hide()
+        h_layout.addWidget(self._update_btn)
 
         self._summary_btn = self._make_header_btn("每日 / 每周任务总结 (Ctrl+D)")
         self._summary_btn.clicked.connect(self.open_summary)
@@ -386,6 +407,17 @@ class MainWindow(QWidget):
         # Header icons tinted cleanly for current light/dark palette
         icon_color = palette.muted if not palette.is_dark else "#B6C2D9"
         active_color = palette.accent
+
+        self._update_btn.setIcon(svg_icon("update_badge", active_color, 16))
+        self._update_btn.setIconSize(QSize(16, 16))
+        if self._available_update is not None:
+            self._update_btn.setToolTip(
+                f"发现新版本 v{self._available_update.latest_version}"
+                f"（当前 v{self._available_update.current_version}），点击查看更新"
+            )
+            self._update_btn.show()
+        else:
+            self._update_btn.hide()
 
         self._summary_btn.setIcon(svg_icon("summary", icon_color, 15))
         self._summary_btn.setIconSize(QSize(15, 15))
@@ -1114,6 +1146,26 @@ class MainWindow(QWidget):
 
         menu.addSeparator()
 
+        if self._available_update is not None:
+            act_update = menu.addAction(
+                svg_icon("update_badge", "#4F7DF3", 15),
+                f"发现新版本 v{self._available_update.latest_version}...",
+            )
+            act_update.triggered.connect(self.open_update_dialog)
+        else:
+            act_update = menu.addAction(
+                svg_icon("update", "#475569", 15),
+                f"检查更新（当前 v{__version__}）...",
+            )
+            act_update.triggered.connect(lambda: self.check_for_updates(manual=True))
+
+        auto_upd_act = QAction("自动检查更新（每 24 小时）", menu, checkable=True)
+        auto_upd_act.setChecked(self._state.settings.auto_check_updates)
+        auto_upd_act.toggled.connect(self.set_auto_check_updates)
+        menu.addAction(auto_upd_act)
+
+        menu.addSeparator()
+
         act_export = menu.addAction("导出 JSON 备份...")
         act_export.triggered.connect(self.export_backup_dialog)
         act_import = menu.addAction("导入 JSON 备份...")
@@ -1142,6 +1194,119 @@ class MainWindow(QWidget):
     def set_sound_enabled(self, enabled: bool) -> None:
         self._state.settings.sound_enabled = enabled
         self._save()
+
+    def set_auto_check_updates(self, enabled: bool) -> None:
+        self._state.settings.auto_check_updates = enabled
+        self._save()
+
+    # ------------------------------------------------------------------
+    # Lightweight GitHub Releases update notification (zero polling)
+    # ------------------------------------------------------------------
+    def schedule_auto_update_check(self, delay_ms: int = 15_000) -> None:
+        """Schedule a single deferred background check after startup (if throttle elapsed)."""
+        QTimer.singleShot(max(0, int(delay_ms)), self._maybe_auto_check_updates)
+
+    def _maybe_auto_check_updates(self) -> None:
+        if self._force_quit:
+            return
+        from noteanchor.updater import should_auto_check
+
+        if should_auto_check(
+            self._state.settings.auto_check_updates,
+            self._state.settings.last_update_check_at,
+        ):
+            self.check_for_updates(manual=False)
+
+    def check_for_updates(self, *, manual: bool = True) -> None:
+        if self._update_check_in_flight:
+            return
+        self._update_check_in_flight = True
+
+        def _worker() -> None:
+            from noteanchor.updater import fetch_latest_release
+
+            info, err = fetch_latest_release(__version__, timeout=5.0)
+            self._update_bridge.finished.emit(info, err, manual)
+
+        threading.Thread(target=_worker, name="noteanchor-update-check", daemon=True).start()
+
+    def _on_update_check_finished(
+        self,
+        info: Optional[UpdateInfo],
+        error: Optional[str],
+        manual: bool,
+    ) -> None:
+        self._update_check_in_flight = False
+        if self._force_quit:
+            return
+
+        if info is not None:
+            self._state.settings.last_update_check_at = now_iso()
+            self._storage.save(self._state, create_backup=False)
+            if info.has_update:
+                if (
+                    not manual
+                    and self._state.settings.ignored_update_version == info.latest_version
+                ):
+                    return
+                self.set_available_update(info)
+                if manual:
+                    self.open_update_dialog()
+                return
+
+            self.set_available_update(None)
+            if manual:
+                msg = f"当前已是最新版本（v{__version__}）。"
+                if self.isVisible():
+                    self.show_notice(msg)
+                else:
+                    QMessageBox.information(self, "检查更新", msg)
+            return
+
+        if manual and error:
+            msg = f"检查更新失败：{error}"
+            if self.isVisible():
+                self.show_notice(msg)
+            else:
+                QMessageBox.warning(self, "检查更新失败", error)
+
+    def set_available_update(self, info: Optional[UpdateInfo]) -> None:
+        self._available_update = info
+        if info is not None:
+            self._update_btn.setToolTip(
+                f"发现新版本 v{info.latest_version}（当前 v{info.current_version}），点击查看更新"
+            )
+            self._update_btn.show()
+        else:
+            self._update_btn.hide()
+        self.update_available_changed.emit(info)
+
+    def open_update_dialog(self) -> None:
+        if self._available_update is None:
+            self.check_for_updates(manual=True)
+            return
+        if self._update_dialog is not None:
+            try:
+                self._update_dialog.raise_()
+                self._update_dialog.activateWindow()
+                return
+            except RuntimeError:
+                self._update_dialog = None
+
+        from noteanchor.ui.update_dialog import UpdateDialog
+
+        dlg = UpdateDialog(self._available_update, parent=None)
+        dlg.ignore_version_requested.connect(self._on_ignore_update_version)
+        dlg.destroyed.connect(lambda: setattr(self, "_update_dialog", None))
+        self._update_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def _on_ignore_update_version(self, version: str) -> None:
+        self._state.settings.ignored_update_version = version
+        self._save()
+        self.set_available_update(None)
 
     def export_backup_dialog(self) -> None:
         self._note_view.flush_pending()
@@ -1286,6 +1451,12 @@ class MainWindow(QWidget):
 
     def prepare_quit(self) -> None:
         self._force_quit = True
+        if self._update_dialog is not None:
+            try:
+                self._update_dialog.close()
+            except RuntimeError:
+                pass
+            self._update_dialog = None
         if self._summary_dialog is not None:
             try:
                 self._summary_dialog.close()
