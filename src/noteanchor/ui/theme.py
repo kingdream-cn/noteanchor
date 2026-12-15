@@ -254,6 +254,20 @@ def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
         color: {p.badge_text};
         font-weight: 600;
     }}
+    QToolButton#calendarPickBtn {{
+        background-color: {p.input_bg};
+        border: 1px solid {p.border};
+        border-radius: 8px;
+        padding: 4px;
+    }}
+    QToolButton#calendarPickBtn:hover {{
+        border-color: {p.accent};
+        background-color: {p.hover_bg};
+    }}
+    QToolButton#calendarPickBtn[active="true"] {{
+        background-color: {p.badge_bg};
+        border-color: {p.accent};
+    }}
     QPushButton#tomorrowHeaderBtn {{
         background: transparent;
         color: {p.badge_text};
@@ -307,6 +321,34 @@ def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
         selection-background-color: {p.accent};
         selection-color: #FFFFFF;
         padding: 8px 10px;
+    }}
+    QTextBrowser#notePreview {{
+        background-color: transparent;
+        color: {p.text};
+        border: none;
+        font-size: {font_size}px;
+        selection-background-color: {p.accent};
+        selection-color: #FFFFFF;
+        padding: 8px 10px;
+    }}
+    QPushButton#noteModeToggleBtn {{
+        background-color: {p.input_bg};
+        color: {p.muted};
+        border: 1px solid {p.border};
+        border-radius: 7px;
+        padding: 2px 8px;
+        font-size: {small_font}px;
+        font-weight: 500;
+    }}
+    QPushButton#noteModeToggleBtn:hover {{
+        border-color: {p.accent};
+        color: {p.accent};
+    }}
+    QPushButton#noteModeToggleBtn:checked {{
+        background-color: {p.badge_bg};
+        border-color: {p.accent};
+        color: {p.badge_text};
+        font-weight: 600;
     }}
     QScrollArea#todoScroll {{
         background: transparent;

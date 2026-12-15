@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import List, Optional, Tuple
+from datetime import datetime, timedelta
+from typing import Dict, List, Optional, Tuple
 
 from PyQt5.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPixmap
@@ -23,7 +23,15 @@ from PyQt5.QtWidgets import (
 )
 
 from noteanchor.icons import svg_icon
-from noteanchor.models import NoteTab, ProgressConfig, TodoItem, today_local_str
+from noteanchor.models import (
+    NoteTab,
+    ProgressConfig,
+    TodoItem,
+    format_scheduled_badge,
+    format_scheduled_short,
+    local_now,
+    today_local_str,
+)
 from noteanchor.recurrence import is_item_overdue
 from noteanchor.ui.theme import ThemePalette, get_palette
 
@@ -96,6 +104,7 @@ class TodoRowWidget(QFrame):
     progress_stepped = pyqtSignal(str, int)  # item_id, direction (-1 or +1)
     progress_ratio_set = pyqtSignal(str, float)  # item_id, ratio 0..1
     move_day_requested = pyqtSignal(str, bool)  # item_id, to_tomorrow
+    schedule_pick_requested = pyqtSignal(str, object)  # item_id, anchor_widget
     deleted = pyqtSignal(str)
     drag_requested = pyqtSignal(object, QPoint, QPoint)  # row, global_pos, local_hotspot
 
@@ -225,16 +234,17 @@ class TodoRowWidget(QFrame):
             badges_row.setSpacing(5)
 
             if show_tomorrow_pill:
-                date_suffix = ""
-                if item.scheduled_date:
-                    parts = item.scheduled_date.split("-")
-                    if len(parts) == 3:
-                        date_suffix = f" {parts[1]}-{parts[2]}"
-                tm_btn = QPushButton(f"明日{date_suffix} · 移入今日", self)
+                today_ymd = today_local_str()
+                date_label = (
+                    format_scheduled_badge(item.scheduled_date, today_ymd)
+                    if item.scheduled_date
+                    else "明日"
+                )
+                tm_btn = QPushButton(f"{date_label} · 移入今日", self)
                 tm_btn.setCursor(Qt.PointingHandCursor)
                 tm_btn.setProperty("class", "tomorrowPill")
                 tm_btn.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-                tm_btn.setToolTip("点击立即移入今日待办（否则次日零点自动转入今日）")
+                tm_btn.setToolTip("点击立即移入今日待办；右键可重新排期到其他日期")
                 tm_btn.clicked.connect(lambda: self.move_day_requested.emit(self.item_id, False))
                 badges_row.addWidget(tm_btn, 0, Qt.AlignLeft)
 
@@ -304,13 +314,20 @@ class TodoRowWidget(QFrame):
     def _open_context_menu(self, pos: QPoint) -> None:
         menu = QMenu(self)
         act_move_day = None
+        act_pick_date = None
         if self.group_key == "today":
             act_move_day = menu.addAction(
                 svg_icon("calendar", self._palette.accent, 14), "移至明日计划"
             )
+            act_pick_date = menu.addAction(
+                svg_icon("calendar", self._palette.muted, 14), "排期到指定日期..."
+            )
         elif self.group_key == "tomorrow":
             act_move_day = menu.addAction(
                 svg_icon("calendar", self._palette.accent, 14), "移入今日待办"
+            )
+            act_pick_date = menu.addAction(
+                svg_icon("calendar", self._palette.muted, 14), "修改排期日期..."
             )
 
         act_prog = menu.addAction(
@@ -327,6 +344,8 @@ class TodoRowWidget(QFrame):
             return
         if act_move_day is not None and chosen == act_move_day:
             self.move_day_requested.emit(self.item_id, self.group_key == "today")
+        elif act_pick_date is not None and chosen == act_pick_date:
+            self.schedule_pick_requested.emit(self.item_id, self)
         elif chosen == act_prog:
             self.progress_clicked.emit(self.item_id)
         elif chosen == act_rem:
@@ -680,9 +699,9 @@ class _SortableListContainer(QWidget):
 
 
 class TodoView(QWidget):
-    """Interactive todo list with Today/Tomorrow quick-add, collapsible Tomorrow section, and progress bars."""
+    """Interactive todo list with Today/Tomorrow/Calendar quick-add, future section, and progress bars."""
 
-    item_added = pyqtSignal(str, bool)  # text, is_tomorrow
+    item_added = pyqtSignal(str, object)  # text, scheduled_date (None or "YYYY-MM-DD")
     item_toggled = pyqtSignal(str, bool)
     item_edited = pyqtSignal(str, str)
     item_reminder_requested = pyqtSignal(str)
@@ -690,6 +709,7 @@ class TodoView(QWidget):
     item_progress_stepped = pyqtSignal(str, int)
     item_progress_ratio_set = pyqtSignal(str, float)
     item_move_day_requested = pyqtSignal(str, bool)  # item_id, to_tomorrow
+    item_schedule_date_requested = pyqtSignal(str, object)  # item_id, scheduled_date
     item_deleted = pyqtSignal(str)
     items_reordered = pyqtSignal(list)
     clear_completed_requested = pyqtSignal()
@@ -699,15 +719,17 @@ class TodoView(QWidget):
         self._palette = get_palette("sky")
         self._tomorrow_expanded = True
         self._last_tab: Optional[NoteTab] = None
+        self._target_scheduled_date: Optional[str] = None
+        self._calendar_popup = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 0)
         layout.setSpacing(8)
 
-        # Quick add bar with compact Today / Tomorrow toggle
+        # Quick add bar with Today/Tomorrow toggle + Calendar date picker
         input_row = QHBoxLayout()
         input_row.setContentsMargins(0, 0, 0, 0)
-        input_row.setSpacing(5)
+        input_row.setSpacing(4)
 
         self._input = QLineEdit(self)
         self._input.setObjectName("quickAddInput")
@@ -720,9 +742,17 @@ class TodoView(QWidget):
         self._day_toggle.setCheckable(True)
         self._day_toggle.setFixedHeight(32)
         self._day_toggle.setCursor(Qt.PointingHandCursor)
-        self._day_toggle.setToolTip("点击切换录入「今日待办」或「明日计划」（明日计划次日零点自动升入今日）")
-        self._day_toggle.toggled.connect(self._on_day_toggle_changed)
+        self._day_toggle.setToolTip("一键切换「今日 / 明日」；右侧日历图标可选任意未来日期")
+        self._day_toggle.clicked.connect(self._on_day_toggle_clicked)
         input_row.addWidget(self._day_toggle, 0)
+
+        self._cal_btn = QToolButton(self)
+        self._cal_btn.setObjectName("calendarPickBtn")
+        self._cal_btn.setFixedSize(30, 32)
+        self._cal_btn.setCursor(Qt.PointingHandCursor)
+        self._cal_btn.setToolTip("打开迷你日历选择任意未来排期日期")
+        self._cal_btn.clicked.connect(self._on_open_input_calendar)
+        input_row.addWidget(self._cal_btn, 0)
 
         self._add_btn = QToolButton(self)
         self._add_btn.setObjectName("quickAddBtn")
@@ -734,6 +764,7 @@ class TodoView(QWidget):
         self._add_btn.clicked.connect(self._on_add)
         input_row.addWidget(self._add_btn)
         layout.addLayout(input_row)
+        self._sync_day_controls()
 
         # Scroll area for sortable rows
         self._scroll = QScrollArea(self)
@@ -776,23 +807,116 @@ class TodoView(QWidget):
     def focus_input(self) -> None:
         self._input.setFocus()
 
-    def _on_day_toggle_changed(self, is_tomorrow: bool) -> None:
-        if is_tomorrow:
-            self._day_toggle.setText("明日")
-            self._input.setPlaceholderText("输入明日计划，次日零点自动转入今日...")
+    @staticmethod
+    def _tomorrow_ymd() -> str:
+        return (local_now() + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    def _planned_by_date_map(self) -> Dict[str, List[str]]:
+        planned: Dict[str, List[str]] = {}
+        if self._last_tab is None:
+            return planned
+        today = today_local_str()
+        for it in self._last_tab.active_items():
+            if not it.completed and it.is_scheduled_future(today) and it.scheduled_date:
+                planned.setdefault(it.scheduled_date, []).append(it.text)
+        return planned
+
+    def set_target_schedule_date(self, date_ymd: Optional[str]) -> None:
+        today = today_local_str()
+        if date_ymd and date_ymd > today:
+            self._target_scheduled_date = date_ymd
         else:
-            self._day_toggle.setText("今日")
+            self._target_scheduled_date = None
+        self._sync_day_controls()
+
+    def _sync_day_controls(self) -> None:
+        today = today_local_str()
+        if self._target_scheduled_date and self._target_scheduled_date <= today:
+            self._target_scheduled_date = None
+
+        target = self._target_scheduled_date
+        is_future = target is not None
+        self._day_toggle.blockSignals(True)
+        self._day_toggle.setChecked(is_future)
+        self._day_toggle.setText(format_scheduled_short(target, today))
+        self._day_toggle.blockSignals(False)
+
+        if is_future and target:
+            badge = format_scheduled_badge(target, today)
+            self._day_toggle.setToolTip(f"当前录入目标：{badge}（点击一键切回今日）")
+            self._input.setPlaceholderText(f"输入 {badge} 计划，到期零点自动转入今日...")
+        else:
+            self._day_toggle.setToolTip("一键切换「今日 / 明日」；右侧日历图标可选任意未来日期")
             self._input.setPlaceholderText("输入今日待办，按 Enter 添加...")
+
+        cal_color = self._palette.accent if is_future else self._palette.muted
+        self._cal_btn.setIcon(svg_icon("calendar", cal_color, 14))
+        self._cal_btn.setIconSize(QSize(14, 14))
+        self._cal_btn.setProperty("active", is_future)
+        self._cal_btn.style().unpolish(self._cal_btn)
+        self._cal_btn.style().polish(self._cal_btn)
+
+    def _on_day_toggle_clicked(self, checked: bool) -> None:
+        if checked:
+            self.set_target_schedule_date(self._tomorrow_ymd())
+        else:
+            self.set_target_schedule_date(None)
+
+    def _on_open_input_calendar(self) -> None:
+        from noteanchor.ui.calendar_popup import ScheduleCalendarPopup
+
+        popup = ScheduleCalendarPopup(
+            current_date=self._target_scheduled_date,
+            planned_by_date=self._planned_by_date_map(),
+            palette=self._palette,
+            title="安排新任务日期",
+            parent=self,
+        )
+        popup.date_selected.connect(self._on_input_calendar_picked)
+        self._calendar_popup = popup
+        popup.popup_below(self._cal_btn)
+
+    def _on_input_calendar_picked(self, date_ymd: Optional[str]) -> None:
+        self.set_target_schedule_date(date_ymd)
+        self._input.setFocus()
+
+    def _on_open_item_calendar(self, item_id: str, anchor: QWidget) -> None:
+        if self._last_tab is None:
+            return
+        target_item = next(
+            (it for it in self._last_tab.active_items() if it.id == item_id), None
+        )
+        if target_item is None:
+            return
+        from noteanchor.ui.calendar_popup import ScheduleCalendarPopup
+
+        popup = ScheduleCalendarPopup(
+            current_date=target_item.scheduled_date,
+            planned_by_date=self._planned_by_date_map(),
+            palette=self._palette,
+            title="选择任务排期日期",
+            parent=self,
+        )
+        popup.date_selected.connect(
+            lambda ymd, iid=item_id: self.item_schedule_date_requested.emit(iid, ymd)
+        )
+        self._calendar_popup = popup
+        popup.popup_below(anchor)
 
     def _on_add(self) -> None:
         text = self._input.text().strip()
         if not text:
             return
         self._input.clear()
-        is_tomorrow = self._day_toggle.isChecked()
-        if is_tomorrow:
+        today = today_local_str()
+        target = (
+            self._target_scheduled_date
+            if (self._target_scheduled_date and self._target_scheduled_date > today)
+            else None
+        )
+        if target is not None:
             self._tomorrow_expanded = True
-        self.item_added.emit(text, is_tomorrow)
+        self.item_added.emit(text, target)
 
     def _toggle_tomorrow_section(self) -> None:
         self._tomorrow_expanded = not self._tomorrow_expanded
@@ -802,6 +926,7 @@ class TodoView(QWidget):
     def render_tab(self, tab: NoteTab, palette: ThemePalette) -> None:
         self._last_tab = tab
         self._palette = palette
+        self._sync_day_controls()
         self._list_widget.cancel_drag()
         self._list_widget.set_accent(palette.accent)
 
@@ -812,10 +937,15 @@ class TodoView(QWidget):
                 w.deleteLater()
 
         today = today_local_str()
+        tomorrow = self._tomorrow_ymd()
         items = tab.active_items()
         today_pending = [it for it in items if not it.completed and not it.is_scheduled_future(today)]
         tomorrow_items = [it for it in items if not it.completed and it.is_scheduled_future(today)]
+        tomorrow_items.sort(key=lambda it: it.scheduled_date or "")
         completed = [it for it in items if it.completed]
+        has_later_future = any(
+            it.scheduled_date and it.scheduled_date > tomorrow for it in tomorrow_items
+        )
 
         if not items:
             empty = QLabel("还没有任务，在上方敲一行按 Enter 即可记录", self._list_widget)
@@ -830,10 +960,15 @@ class TodoView(QWidget):
 
             if tomorrow_items:
                 arrow = "▾" if self._tomorrow_expanded else "▸"
-                tm_header = QPushButton(
-                    f"{arrow} 明日计划（{len(tomorrow_items)}）· 次日零点自动转入今日",
-                    self._list_widget,
-                )
+                if has_later_future:
+                    header_text = (
+                        f"{arrow} 后续计划（{len(tomorrow_items)}）· 到期零点自动转入今日"
+                    )
+                else:
+                    header_text = (
+                        f"{arrow} 明日计划（{len(tomorrow_items)}）· 次日零点自动转入今日"
+                    )
+                tm_header = QPushButton(header_text, self._list_widget)
                 tm_header.setObjectName("tomorrowHeaderBtn")
                 tm_header.setCursor(Qt.PointingHandCursor)
                 tm_header.clicked.connect(self._toggle_tomorrow_section)
@@ -853,7 +988,9 @@ class TodoView(QWidget):
         clearable = sum(1 for it in completed if not it.reminder.is_recurring())
         parts = [f"待完成 {len(today_pending)} 项"]
         if tomorrow_items:
-            parts.append(f"明日 {len(tomorrow_items)} 项")
+            parts.append(
+                f"后续 {len(tomorrow_items)} 项" if has_later_future else f"明日 {len(tomorrow_items)} 项"
+            )
         if completed:
             parts.append(f"已完成 {len(completed)} 项")
         self._status_label.setText(" · ".join(parts))
@@ -868,6 +1005,7 @@ class TodoView(QWidget):
         row.progress_stepped.connect(self.item_progress_stepped.emit)
         row.progress_ratio_set.connect(self.item_progress_ratio_set.emit)
         row.move_day_requested.connect(self.item_move_day_requested.emit)
+        row.schedule_pick_requested.connect(self._on_open_item_calendar)
         row.deleted.connect(self.item_deleted.emit)
         row.drag_requested.connect(self._list_widget.begin_pointer_drag)
         self._list_layout.addWidget(row)

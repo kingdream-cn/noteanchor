@@ -13,6 +13,7 @@ from noteanchor.models import (
     DailyProgressRecord,
     TodoItem,
     WEEKDAY_LABELS,
+    format_scheduled_badge,
     local_now,
     today_local_str,
 )
@@ -207,6 +208,7 @@ def get_tomorrow_items(
         for item in tab.active_items():
             if not item.completed and item.is_scheduled_future(today):
                 planned.append((tab.title, item))
+    planned.sort(key=lambda pair: pair[1].scheduled_date or "")
     return planned
 
 
@@ -218,6 +220,7 @@ def _format_overview_sentence(
     *,
     period_word: str = "今日",
     include_pending_hint: bool = True,
+    future_label: str = "明日任务",
 ) -> str:
     n = len(titles)
     p_count = len(progress_records)
@@ -253,9 +256,9 @@ def _format_overview_sentence(
 
     if include_pending_hint:
         if tomorrow_count > 0 and today_pending_count > 0:
-            base += f"已规划明日任务 {tomorrow_count} 项，另有 {today_pending_count} 项待续。"
+            base += f"已规划{future_label} {tomorrow_count} 项，另有 {today_pending_count} 项待续。"
         elif tomorrow_count > 0:
-            base += f"已规划明日任务 {tomorrow_count} 项。"
+            base += f"已规划{future_label} {tomorrow_count} 项。"
         elif today_pending_count > 0:
             base += f"目前还有 {today_pending_count} 项待办待后续推进。"
     return base
@@ -300,6 +303,11 @@ def build_daily_summary(
         else []
     )
 
+    tomorrow_ymd = (current + timedelta(days=1)).strftime("%Y-%m-%d")
+    has_later_future = any(
+        it.scheduled_date and it.scheduled_date > tomorrow_ymd for _, it in tomorrow_items
+    )
+
     period_word = "今日" if is_today else f"{target_ymd}"
     overview = _format_overview_sentence(
         titles,
@@ -308,6 +316,7 @@ def build_daily_summary(
         len(tomorrow_items),
         period_word=period_word,
         include_pending_hint=(is_today and include_pending),
+        future_label="后续计划" if has_later_future else "明日任务",
     )
     header_label = format_date_with_weekday(target_ymd)
 
@@ -348,12 +357,23 @@ def build_daily_summary(
                 if t:
                     lines.append(f"- **{t}**（当前进度 {rec.summary_label()}）：")
 
+        future_heading = "#### 明日及后续计划" if has_later_future else "#### 明日计划"
+
+        def _format_future_bullet(item: TodoItem) -> str:
+            t = clean_task_title(item.text)
+            if not t:
+                return ""
+            if item.scheduled_date and item.scheduled_date > tomorrow_ymd:
+                badge = format_scheduled_badge(item.scheduled_date, today)
+                return f"- [{badge}] {t}"
+            return f"- {t}"
+
         if tomorrow_items and today_pending:
-            lines.extend(["", "#### 明日计划"])
+            lines.extend(["", future_heading])
             for _, item in tomorrow_items:
-                t = clean_task_title(item.text)
-                if t:
-                    lines.append(f"- {t}")
+                bullet = _format_future_bullet(item)
+                if bullet:
+                    lines.append(bullet)
             lines.extend(["", "#### 今日未完成（顺延）"])
             for _, item in today_pending:
                 t = clean_task_title(item.text)
@@ -361,11 +381,11 @@ def build_daily_summary(
                     prog_note = f"（进度 {item.progress.compact_label()}）" if item.progress.enabled else ""
                     lines.append(f"- {t}{prog_note}")
         elif tomorrow_items:
-            lines.extend(["", "#### 明日计划"])
+            lines.extend(["", future_heading])
             for _, item in tomorrow_items:
-                t = clean_task_title(item.text)
-                if t:
-                    lines.append(f"- {t}")
+                bullet = _format_future_bullet(item)
+                if bullet:
+                    lines.append(bullet)
         elif today_pending:
             lines.extend(["", "#### 明日待续"])
             for _, item in today_pending:
@@ -541,6 +561,7 @@ def append_new_completions_to_draft(
     next_section_prefixes = (
         "#### 进行中",
         "#### 明日计划",
+        "#### 明日及后续计划",
         "#### 明日待续",
         "#### 今日未完成",
     )

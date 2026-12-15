@@ -19,6 +19,7 @@ src/noteanchor/
 ├── recurrence.py       # Pure Python (no Qt) local-time recurrence, midnight rollover, tray status summary
 ├── search.py           # Pure Python (no Qt) cross-tab search & chronological reminder aggregation
 ├── summary.py          # Pure Python (no Qt) daily/weekly brief draft generator & non-duplicating append
+├── markdown_render.py  # Pure Python (no Qt) lightweight Markdown-to-HTML renderer with callout cards
 ├── scheduler.py        # Event-driven QTimer + PrepareForSleep D-Bus + notify-send / gentle sound
 ├── single_instance.py  # Kernel fcntl.flock ($XDG_RUNTIME_DIR) + QLocalServer/QLocalSocket IPC
 ├── window_manager.py   # Real X11/Wayland session detection + ctypes libX11.so.6 EWMH hints
@@ -28,10 +29,12 @@ src/noteanchor/
     ├── theme.py        # 6 macaron light palettes + 1 dark eye-care palette + QSS generator
     ├── main_window.py  # Frameless card window, toolbar, drag/resize, undo toast, lazy SummaryDialog
     ├── tab_rail.py     # Left colored tabs with pure in-widget pointer drag & wheel switching
-    ├── todo_view.py    # Todo checklist with Today/Tomorrow section, inline progress bar, pointer drag & inline edit
-    ├── note_view.py    # Plain text editor with 300ms debounced autosave
+    ├── todo_view.py    # Todo checklist with Today/Tomorrow/Calendar scheduling, progress bar, pointer drag
+    ├── calendar_popup.py # Lazy-loaded, WA_DeleteOnClose mini calendar popup for arbitrary future scheduling
+    ├── note_view.py    # Markdown-highlighted note editor + Ctrl+E preview toggle with 300ms autosave
+    ├── markdown_widgets.py # Lightweight QSyntaxHighlighter + QTextBrowser Markdown preview widget
     ├── search_view.py  # Ctrl+F cross-tab search & all-reminders view
-    ├── summary_dialog.py # Lazy-loaded, WA_DeleteOnClose daily/weekly draft dialog (400ms debounced save)
+    ├── summary_dialog.py # Lazy-loaded, WA_DeleteOnClose daily/weekly draft dialog with Markdown preview
     ├── progress_dialog.py # Lazy-loaded modal for configuring percent/steps long-term progress
     ├── reminder_dialog.py # Reminder rule configuration dialog
     ├── strong_alert.py # Center-screen floating strong reminder modal (Complete / Snooze 10m / Dismiss)
@@ -62,7 +65,7 @@ src/noteanchor/
    - Clearing/deleting completed items must NOT delete `daily_logs` entries; only explicit unchecking (`unrecord_completion`) removes today's entry.
 
 6. **Pure-Python domain logic**:
-   - Keep `models.py`, `storage.py`, `recurrence.py`, `search.py`, and `summary.py` free of PyQt5 imports so core logic stays fast, deterministic, and easy to unit test with local timezone timestamps (`datetime.now().astimezone()`).
+   - Keep `models.py`, `storage.py`, `recurrence.py`, `search.py`, `summary.py`, and `markdown_render.py` free of PyQt5 imports so core logic stays fast, deterministic, and easy to unit test with local timezone timestamps (`datetime.now().astimezone()`).
 
 ## 4. Development, Verification & Release Checklist
 

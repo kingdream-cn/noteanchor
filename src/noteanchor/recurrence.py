@@ -166,7 +166,14 @@ def next_trigger_for_item(
                 regular_candidate = None
             else:
                 min_day_str = item.scheduled_date if item.is_scheduled_future(today_local_str(current)) else None
-                for offset in range(0, 14 if min_day_str else 8):
+                start_offset = 0
+                if min_day_str:
+                    try:
+                        min_d = datetime.strptime(min_day_str, "%Y-%m-%d").date()
+                        start_offset = max(0, (min_d - current.date()).days)
+                    except ValueError:
+                        start_offset = 0
+                for offset in range(start_offset, start_offset + 8):
                     candidate_day = current + timedelta(days=offset)
                     if min_day_str and candidate_day.strftime("%Y-%m-%d") < min_day_str:
                         continue
@@ -314,8 +321,10 @@ def build_tray_summary(
     """Compute concise tray tooltip and menu status line from current state."""
     current = _ensure_local(now)
     today_str = today_local_str(current)
+    tomorrow_str = (current + timedelta(days=1)).strftime("%Y-%m-%d")
     pending_count = 0
-    tomorrow_count = 0
+    future_count = 0
+    has_later_future = False
     earliest_dt: Optional[datetime] = None
     earliest_text = ""
 
@@ -325,7 +334,9 @@ def build_tray_summary(
         for item in tab.active_items():
             if not item.completed:
                 if item.is_scheduled_future(today_str):
-                    tomorrow_count += 1
+                    future_count += 1
+                    if item.scheduled_date and item.scheduled_date > tomorrow_str:
+                        has_later_future = True
                 else:
                     pending_count += 1
             trig = next_trigger_for_item(item, current)
@@ -338,8 +349,9 @@ def build_tray_summary(
 
     if pending_count == 0:
         base = "今日待办已全部完成"
-        if tomorrow_count > 0:
-            base += f" · 明日计划 {tomorrow_count} 项"
+        if future_count > 0:
+            label = "后续计划" if has_later_future else "明日计划"
+            base += f" · {label} {future_count} 项"
     else:
         base = f"剩余 {pending_count} 项待办"
 

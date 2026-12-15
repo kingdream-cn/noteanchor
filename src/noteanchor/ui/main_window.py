@@ -281,6 +281,7 @@ class MainWindow(QWidget):
         self._todo_view.item_progress_stepped.connect(self._on_step_progress)
         self._todo_view.item_progress_ratio_set.connect(self._on_set_progress_ratio)
         self._todo_view.item_move_day_requested.connect(self._on_move_todo_day)
+        self._todo_view.item_schedule_date_requested.connect(self._on_schedule_todo_date)
         self._todo_view.item_deleted.connect(self._on_delete_todo)
         self._todo_view.items_reordered.connect(self._on_reorder_todos)
         self._todo_view.clear_completed_requested.connect(self._on_clear_completed)
@@ -343,6 +344,11 @@ class MainWindow(QWidget):
         QShortcut(QKeySequence("Ctrl+N"), self, activated=self.focus_quick_entry)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self.open_search)
         QShortcut(QKeySequence("Ctrl+D"), self, activated=self.open_summary)
+        QShortcut(QKeySequence("Ctrl+E"), self, activated=self._on_toggle_note_preview)
+
+    def _on_toggle_note_preview(self) -> None:
+        if not self._search_open and self._current_tab().tab_type == "note":
+            self._note_view.toggle_preview_mode()
 
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key_Escape and self._search_open:
@@ -441,7 +447,7 @@ class MainWindow(QWidget):
             self._todo_view.render_tab(tab, palette)
             self._stack.setCurrentWidget(self._todo_view)
         else:
-            self._note_view.render_tab(tab)
+            self._note_view.render_tab(tab, palette, self._state.settings.font_size)
             self._stack.setCurrentWidget(self._note_view)
 
     def refresh_external_update(self) -> None:
@@ -746,12 +752,24 @@ class MainWindow(QWidget):
     def _tomorrow_ymd() -> str:
         return (local_now() + timedelta(days=1)).strftime("%Y-%m-%d")
 
-    def _on_add_todo(self, text: str, is_tomorrow: bool = False) -> None:
+    def _on_add_todo(
+        self,
+        text: str,
+        scheduled_date: Optional[str] = None,
+        *,
+        is_tomorrow: bool = False,
+    ) -> None:
         tab = self._current_tab()
         if tab.tab_type != "todo":
             return
         ts = now_iso()
-        scheduled = self._tomorrow_ymd() if is_tomorrow else None
+        if isinstance(scheduled_date, bool):
+            scheduled = self._tomorrow_ymd() if scheduled_date else None
+        elif scheduled_date:
+            today = today_local_str()
+            scheduled = scheduled_date if scheduled_date > today else None
+        else:
+            scheduled = self._tomorrow_ymd() if is_tomorrow else None
         tab.items.append(
             TodoItem(text=text, scheduled_date=scheduled, created_at=ts, updated_at=ts)
         )
@@ -760,12 +778,18 @@ class MainWindow(QWidget):
         self._refresh_all()
 
     def _on_move_todo_day(self, item_id: str, to_tomorrow: bool) -> None:
+        self._on_schedule_todo_date(item_id, self._tomorrow_ymd() if to_tomorrow else None)
+
+    def _on_schedule_todo_date(self, item_id: str, scheduled_date: Optional[str]) -> None:
         tab = self._current_tab()
         item = self._state.find_item(tab.id, item_id)
         if not item:
             return
         ts = now_iso()
-        item.scheduled_date = self._tomorrow_ymd() if to_tomorrow else None
+        today = today_local_str()
+        item.scheduled_date = (
+            scheduled_date if (scheduled_date and scheduled_date > today) else None
+        )
         item.updated_at = ts
         tab.updated_at = ts
         self._save()

@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.kingdream_cn.noteanchor</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <name>NoteAnchor</name>
+  <name xml:lang="zh_CN">NoteAnchor 锚记</name>
+
+  <summary>Lightweight Ubuntu desktop sticky notes, calendar tasks, and Markdown preview</summary>
+  <summary xml:lang="zh_CN">轻量级 Ubuntu 桌面便签、未来日历排期、长期进度条与 Markdown 总结工具</summary>
+
+  <description>
+    <p>
+      NoteAnchor is a low-memory (~35 MB private RAM) PyQt5 sticky-note and daily task
+      reminder app tailored for Ubuntu 22.04 and 24.04 desktops. It runs purely locally
+      with zero Electron/WebView overhead and atomic JSON backup protection.
+    </p>
+    <p xml:lang="zh_CN">
+      NoteAnchor 锚记是一款专为 Ubuntu 22.04 / 24.04 桌面打造的超轻量（私有内存约 35 MB）
+      桌面便签与每日任务提醒工具。纯本地零联网运行，基于系统原生 PyQt5 构建，兼顾流畅体验与低资源占用。
+    </p>
+    <ul>
+      <li>Multi-tab sticky notes and checklists with 6 pastel themes and 1 dark eye-care theme</li>
+      <li xml:lang="zh_CN">左侧彩色多标签，支持「待办清单」与「普通便签」，内置 6 套马卡龙浅色与 1 套护眼深灰主题</li>
+      <li>Mini calendar scheduling for tomorrow or any future date with automatic midnight promotion</li>
+      <li xml:lang="zh_CN">支持「今日 / 明日」一键切换及迷你日历任意未来日期排期，到期零点自动升入今日待办</li>
+      <li>Optional long-term task progress bars (percent or step counter) with automatic completion at 100%</li>
+      <li xml:lang="zh_CN">支持长期任务「百分比 / 目标计数」行内进度条，满 100% 自动勾选完成并记入日志</li>
+      <li>Native lightweight Markdown syntax highlighting and preview (Ctrl+E) for notes and summaries</li>
+      <li xml:lang="zh_CN">内置零依赖原生 Markdown 语法高亮与效果预览（Ctrl+E），支持标题、代码块、表格与提示卡片</li>
+      <li>Local daily and weekly summary draft generator (Ctrl+D) with 90-day completion history</li>
+      <li xml:lang="zh_CN">纯本地每日/每周总结草稿生成（Ctrl+D），90 天静默留档、无损追加与一键复制</li>
+      <li>Desktop layer anchoring on X11 with graceful Wayland fallback, recurring reminders, and system tray controls</li>
+      <li xml:lang="zh_CN">X11 默认贴靠桌面底层（Wayland 自动安全降级），支持循环提醒、强提醒弹窗与顶部系统托盘</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">noteanchor.desktop</launchable>
+  <icon type="stock">noteanchor</icon>
+
+  <developer id="io.github.kingdream_cn">
+    <name>kingdream-cn</name>
+  </developer>
+
+  <url type="homepage">https://github.com/kingdream-cn/noteanchor</url>
+  <url type="bugtracker">https://github.com/kingdream-cn/noteanchor/issues</url>
+  <url type="vcs-browser">https://github.com/kingdream-cn/noteanchor</url>
+
+  <categories>
+    <category>Utility</category>
+    <category>Office</category>
+  </categories>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.5.0" date="2026-12-15">
+      <description>
+        <p>Mini calendar scheduling for any future date, lightweight native Markdown syntax highlighting and preview for notes and summaries, plus improved Debian package metadata.</p>
+        <p xml:lang="zh_CN">新增迷你日历任意未来日期排期、普通便签与日报/周报原生 Markdown 语法高亮与效果预览（Ctrl+E），并完善安装包元数据与欢迎引导。</p>
+      </description>
+    </release>
+    <release version="0.4.0" date="2026-12-14">
+      <description>
+        <p>Tomorrow planning with midnight auto-rollover and long-term task progress bars.</p>
+      </description>
+    </release>
+  </releases>
+</component>

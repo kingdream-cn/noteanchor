@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 import uuid
 
@@ -44,6 +44,52 @@ def now_iso(dt: Optional[datetime] = None) -> str:
 def today_local_str(dt: Optional[datetime] = None) -> str:
     target = dt if dt is not None else local_now()
     return target.strftime("%Y-%m-%d")
+
+
+def format_scheduled_short(
+    date_ymd: Optional[str],
+    today_ymd: Optional[str] = None,
+) -> str:
+    """Compact label for the quick-add date toggle button (今日 / 明日 / 后天 / MM-DD)."""
+    if not date_ymd:
+        return "今日"
+    ref_str = today_ymd or today_local_str()
+    if date_ymd <= ref_str:
+        return "今日"
+    try:
+        target_d = datetime.strptime(date_ymd, "%Y-%m-%d").date()
+        ref_d = datetime.strptime(ref_str, "%Y-%m-%d").date()
+    except ValueError:
+        return date_ymd[-5:]
+    delta = (target_d - ref_d).days
+    if delta == 1:
+        return "明日"
+    if delta == 2:
+        return "后天"
+    return target_d.strftime("%m-%d")
+
+
+def format_scheduled_badge(
+    date_ymd: str,
+    today_ymd: Optional[str] = None,
+) -> str:
+    """Readable badge for future scheduled tasks (明日 12-16 / 后天 12-17 / 12-18 周五)."""
+    ref_str = today_ymd or today_local_str()
+    try:
+        target_d = datetime.strptime(date_ymd, "%Y-%m-%d").date()
+        ref_d = datetime.strptime(ref_str, "%Y-%m-%d").date()
+    except ValueError:
+        return date_ymd
+    delta = (target_d - ref_d).days
+    md = target_d.strftime("%m-%d")
+    wd = WEEKDAY_LABELS[target_d.weekday()]
+    if delta == 1:
+        return f"明日 {md}"
+    if delta == 2:
+        return f"后天 {md}"
+    if target_d.year == ref_d.year:
+        return f"{md} 周{wd}"
+    return f"{date_ymd} 周{wd}"
 
 
 def _validate_hm(value: str) -> str:
@@ -919,11 +965,16 @@ def create_default_state() -> AppState:
         tab_type="note",
         color="lavender",
         content=(
-            "欢迎使用 NoteAnchor 锚记！\n\n"
-            "• 点击顶部图钉可在「贴桌面底层 / 悬浮置顶」之间切换\n"
-            "• 点击锁图标可锁定窗口位置，防止误拖拽\n"
-            "• 点击左侧 + 可随时新建「待办清单」或「普通便签」\n"
-            "• 顶部系统托盘可随时呼出/隐藏，并支持开关开机自启"
+            "# 欢迎使用 NoteAnchor 锚记\n\n"
+            "轻量级 Ubuntu 桌面便签与每日任务提醒工具，支持 **Markdown 语法高亮与效果预览**（点击右下角「预览」或按 `Ctrl+E`）。\n\n"
+            "### 常用操作速查\n"
+            "- **待办排期**：点输入框旁 `今日 / 明日` 或 `日历` 图标，可安排任意未来日期任务，到期零点自动转入今日\n"
+            "- **长期进度**：点击任务右侧进度图标，开启百分比或步骤计数进度条\n"
+            "- **日报周报**：按 `Ctrl+D` 或点顶栏文档图标，一键汇总草稿并支持 Markdown 预览与复制\n"
+            "- **全局搜索**：按 `Ctrl+F` 跨标签搜索任务、便签与全部定时提醒\n"
+            "- **桌面锚定**：顶栏图钉可切换「贴桌面底层 / 悬浮置顶」，锁图标可防止误拖拽\n\n"
+            "> [!tip] 提示\n"
+            "> 预览模式下**双击空白或正文区域**可立即切回编辑，所有修改 300ms 自动保存并滚动备份。"
         ),
         created_at=ts,
         updated_at=ts,

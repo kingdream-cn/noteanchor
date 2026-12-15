@@ -16,7 +16,11 @@ mkdir -p \
     "$PKG_ROOT/usr/bin" \
     "$PKG_ROOT/usr/lib/noteanchor" \
     "$PKG_ROOT/usr/share/applications" \
-    "$PKG_ROOT/usr/share/icons/hicolor/scalable/apps"
+    "$PKG_ROOT/usr/share/doc/noteanchor" \
+    "$PKG_ROOT/usr/share/icons/hicolor/64x64/apps" \
+    "$PKG_ROOT/usr/share/icons/hicolor/128x128/apps" \
+    "$PKG_ROOT/usr/share/icons/hicolor/scalable/apps" \
+    "$PKG_ROOT/usr/share/metainfo"
 
 # Copy Python package without bytecode caches
 cp -r "$ROOT_DIR/src/noteanchor" "$PKG_ROOT/usr/lib/noteanchor/"
@@ -37,11 +41,39 @@ if __name__ == "__main__":
 EOF
 chmod 0755 "$PKG_ROOT/usr/bin/noteanchor"
 
-# Desktop entry and scalable vector icon
+# Desktop entry, AppStream metadata, license, and vector/raster icons
 install -m 0644 "$ROOT_DIR/packaging/debian/noteanchor.desktop" \
     "$PKG_ROOT/usr/share/applications/noteanchor.desktop"
+install -m 0644 "$ROOT_DIR/packaging/debian/io.github.kingdream_cn.noteanchor.metainfo.xml" \
+    "$PKG_ROOT/usr/share/metainfo/io.github.kingdream_cn.noteanchor.metainfo.xml"
+install -m 0644 "$ROOT_DIR/packaging/debian/copyright" \
+    "$PKG_ROOT/usr/share/doc/noteanchor/copyright"
 install -m 0644 "$ROOT_DIR/packaging/debian/noteanchor.svg" \
     "$PKG_ROOT/usr/share/icons/hicolor/scalable/apps/noteanchor.svg"
+
+# Render crisp 64x64 and 128x128 PNG icons from the SVG for broader desktop/store support
+QT_QPA_PLATFORM=offscreen python3 - "$ROOT_DIR/packaging/debian/noteanchor.svg" "$PKG_ROOT" <<'PYEOF'
+import sys
+from pathlib import Path
+from PyQt5.QtCore import QRectF, Qt
+from PyQt5.QtGui import QImage, QPainter
+from PyQt5.QtSvg import QSvgRenderer
+
+svg_path = Path(sys.argv[1])
+pkg_root = Path(sys.argv[2])
+renderer = QSvgRenderer(str(svg_path))
+if renderer.isValid():
+    for size in (64, 128):
+        img = QImage(size, size, QImage.Format_ARGB32)
+        img.fill(Qt.transparent)
+        painter = QPainter(img)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        renderer.render(painter, QRectF(0, 0, size, size))
+        painter.end()
+        out = pkg_root / f"usr/share/icons/hicolor/{size}x{size}/apps/noteanchor.png"
+        img.save(str(out), "PNG")
+PYEOF
 
 # Maintainer scripts
 install -m 0755 "$ROOT_DIR/packaging/debian/postinst" "$PKG_ROOT/DEBIAN/postinst"
@@ -56,9 +88,10 @@ sed \
     "$ROOT_DIR/packaging/debian/control.in" > "$PKG_ROOT/DEBIAN/control"
 chmod 0644 "$PKG_ROOT/DEBIAN/control"
 
-# Normalize permissions across entire staging tree (Debian policy 0755 dirs)
+# Normalize permissions across entire staging tree (Debian policy 0755 dirs, 0644 data files)
 find "$PKG_ROOT" -type d -exec chmod 0755 {} +
 find "$PKG_ROOT/usr/lib/noteanchor" -type f -exec chmod 0644 {} +
+find "$PKG_ROOT/usr/share" -type f -exec chmod 0644 {} +
 
 OUT_DEB="$DIST_DIR/noteanchor_${VERSION}_all.deb"
 dpkg-deb --build --root-owner-group "$PKG_ROOT" "$OUT_DEB"

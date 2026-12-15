@@ -8,9 +8,17 @@ Homepage: https://github.com/kingdream-cn/noteanchor
 Installed-Size: @INSTALLED_SIZE@
 Depends: python3 (>= 3.10), python3-pyqt5, python3-pyqt5.qtsvg, libnotify-bin, libx11-6
 Recommends: pulseaudio-utils, sound-theme-freedesktop, gnome-shell-extension-appindicator
-Description: Lightweight Ubuntu desktop sticky notes and daily reminders
- NoteAnchor (锚记) is a low-memory PyQt5 desktop sticky note and daily task
- reminder app designed for Ubuntu desktops. Features include colored left
- tabs, integrated checklist reminders (once/daily/workdays/weekly), desktop
- layer anchoring on X11 with graceful Wayland fallback, atomic JSON backups,
- and Ubuntu top-bar system tray controls.
+Description: Lightweight Ubuntu desktop sticky notes, calendar tasks & Markdown preview
+ NoteAnchor is a low-memory (~35 MB RAM) PyQt5 desktop sticky note and daily
+ task reminder application built for Ubuntu 22.04 and 24.04 desktops.
+ .
+ Key features:
+  * Multi-tab sticky notes and checklists (6 pastel + 1 dark eye-care theme)
+  * Mini calendar scheduling for tomorrow or any future date (auto-promotes at midnight)
+  * Long-term task progress bars (percentage or step counter)
+  * Lightweight native Markdown syntax highlighting and preview (Ctrl+E)
+  * Pure-local daily & weekly summary draft generator (Ctrl+D / --summary)
+  * Local-time recurring reminders (once/daily/workdays/weekly) & strong alerts
+  * Desktop-layer anchoring on X11 with graceful Wayland fallback
+  * Kernel-lock single instance, atomic JSON writes & auto-recovery backups
+  * Ubuntu top-bar system tray controls and optional autostart

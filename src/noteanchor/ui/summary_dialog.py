@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Callable, List, Optional
 
 from PyQt5.QtCore import QSize, Qt, QTimer
+from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -19,12 +20,15 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QShortcut,
+    QStackedWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from noteanchor.icons import app_icon, svg_icon
+from noteanchor.markdown_render import MarkdownThemeColors
 from noteanchor.models import (
     AppState,
     DailyCompletionRecord,
@@ -39,6 +43,10 @@ from noteanchor.summary import (
     find_unsynced_completions,
     get_day_completed_records,
     parse_ymd,
+)
+from noteanchor.ui.markdown_widgets import (
+    MarkdownPreviewBrowser,
+    MarkdownSyntaxHighlighter,
 )
 
 
@@ -65,6 +73,17 @@ class SummaryDialog(QDialog):
         self._loading = False
         self._unsynced_records: List[DailyCompletionRecord] = []
         self._last_generated_ids: List[str] = []
+        self._md_colors = MarkdownThemeColors(
+            text="#1E293B",
+            muted="#64748B",
+            accent="#3B6AE0",
+            border="#CBD5E1",
+            code_bg="#F1F5F9",
+            code_fg="#0F172A",
+            quote_bg="#F8FAFC",
+            table_header_bg="#EEF2F7",
+            is_dark=False,
+        )
 
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -79,11 +98,12 @@ class SummaryDialog(QDialog):
         self.setWindowTitle("NoteAnchor 锚记 · 每日 / 每周总结")
         self.setWindowIcon(app_icon(64))
         self.setAttribute(Qt.WA_DeleteOnClose, True)
-        self.resize(500, 560)
-        self.setMinimumSize(420, 440)
+        self.resize(540, 580)
+        self.setMinimumSize(460, 440)
 
         self._build_ui()
         self._apply_styles()
+        QShortcut(QKeySequence("Ctrl+E"), self, activated=self.toggle_preview_mode)
         self._load_view()
 
     def _build_ui(self) -> None:
@@ -167,6 +187,16 @@ class SummaryDialog(QDialog):
         opt_row.addWidget(self._pending_chk)
         opt_row.addStretch(1)
 
+        self._preview_btn = QPushButton("预览", self)
+        self._preview_btn.setObjectName("previewToggleBtn")
+        self._preview_btn.setCheckable(True)
+        self._preview_btn.setCursor(Qt.PointingHandCursor)
+        self._preview_btn.setIcon(svg_icon("eye", "#475569", 13))
+        self._preview_btn.setIconSize(QSize(13, 13))
+        self._preview_btn.setToolTip("切换 Markdown 排版预览 / 编辑模式 (Ctrl+E)")
+        self._preview_btn.clicked.connect(self._on_preview_btn_clicked)
+        opt_row.addWidget(self._preview_btn)
+
         root.addLayout(opt_row)
 
         # Optional banner for unsynced newly completed tasks while editing a saved draft
@@ -189,12 +219,27 @@ class SummaryDialog(QDialog):
         self._sync_banner.hide()
         root.addWidget(self._sync_banner)
 
-        # Editable summary editor
-        self._editor = QPlainTextEdit(self)
+        # Editable summary editor & Markdown preview stack
+        self._content_stack = QStackedWidget(self)
+
+        self._editor = QPlainTextEdit(self._content_stack)
         self._editor.setObjectName("summaryEditor")
         self._editor.setPlaceholderText("可在此直接修改、拓展每日进展细节，写完点击右下角「一键复制」...")
         self._editor.textChanged.connect(self._on_editor_text_changed)
-        root.addWidget(self._editor, 1)
+        self._highlighter = MarkdownSyntaxHighlighter(
+            self._editor.document(),
+            self._md_colors,
+        )
+        self._content_stack.addWidget(self._editor)
+
+        self._preview = MarkdownPreviewBrowser(self._content_stack)
+        self._preview.setObjectName("summaryPreview")
+        self._preview.double_clicked.connect(
+            lambda: self.set_preview_mode(False, focus_editor=True)
+        )
+        self._content_stack.addWidget(self._preview)
+
+        root.addWidget(self._content_stack, 1)
 
         # Bottom footer + actions
         bottom_row = QHBoxLayout()
@@ -330,6 +375,35 @@ class SummaryDialog(QDialog):
             QPlainTextEdit#summaryEditor:focus {
                 border-color: #4F7DF3;
             }
+            QTextBrowser#summaryPreview {
+                background-color: #FFFFFF;
+                color: #1E293B;
+                border: 1px solid #CBD5E1;
+                border-radius: 10px;
+                padding: 12px;
+                font-size: 13px;
+                selection-background-color: #4F7DF3;
+                selection-color: #FFFFFF;
+            }
+            QPushButton#previewToggleBtn {
+                background-color: #FFFFFF;
+                border: 1px solid #CBD5E1;
+                border-radius: 7px;
+                padding: 4px 10px;
+                font-size: 12px;
+                color: #334155;
+                font-weight: 500;
+            }
+            QPushButton#previewToggleBtn:hover {
+                border-color: #4F7DF3;
+                color: #4F7DF3;
+            }
+            QPushButton#previewToggleBtn:checked {
+                background-color: #EFF6FF;
+                border-color: #4F7DF3;
+                color: #1D4ED8;
+                font-weight: 600;
+            }
             QLabel#summaryStatus {
                 color: #64748B;
                 font-size: 12px;
@@ -346,7 +420,68 @@ class SummaryDialog(QDialog):
             QPushButton#copyPrimaryBtn:hover {
                 background-color: #3B6AE0;
             }
+            QScrollBar:vertical {
+                background: transparent;
+                width: 6px;
+                margin: 4px 2px 4px 0px;
+            }
+            QScrollBar::handle:vertical {
+                background: #CBD5E1;
+                border-radius: 3px;
+                min-height: 24px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: #94A3B8;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+                background: transparent;
+            }
             """
+        )
+
+    def is_preview_mode(self) -> bool:
+        return self._content_stack.currentWidget() is self._preview
+
+    def set_preview_mode(self, preview: bool, *, focus_editor: bool = False) -> None:
+        if preview:
+            self._flush_pending_save()
+            self._refresh_preview()
+            self._content_stack.setCurrentWidget(self._preview)
+        else:
+            self._content_stack.setCurrentWidget(self._editor)
+            if focus_editor:
+                self._editor.setFocus()
+        self._sync_preview_btn()
+
+    def toggle_preview_mode(self) -> None:
+        self.set_preview_mode(not self.is_preview_mode(), focus_editor=True)
+
+    def _on_preview_btn_clicked(self, checked: bool) -> None:
+        self.set_preview_mode(checked, focus_editor=not checked)
+
+    def _sync_preview_btn(self) -> None:
+        preview = self.is_preview_mode()
+        self._preview_btn.blockSignals(True)
+        self._preview_btn.setChecked(preview)
+        if preview:
+            self._preview_btn.setText("编辑")
+            self._preview_btn.setIcon(svg_icon("edit", "#1D4ED8", 13))
+            self._preview_btn.setToolTip("返回编辑草稿（也可双击预览区，快捷键 Ctrl+E）")
+        else:
+            self._preview_btn.setText("预览")
+            self._preview_btn.setIcon(svg_icon("eye", "#475569", 13))
+            self._preview_btn.setToolTip("切换 Markdown 排版预览 / 编辑模式 (Ctrl+E)")
+        self._preview_btn.blockSignals(False)
+
+    def _refresh_preview(self) -> None:
+        self._preview.render_markdown(
+            self._editor.toPlainText(),
+            self._md_colors,
+            font_size=13,
+            empty_hint="当前总结草稿为空，双击此处或点击「编辑」开始书写…",
         )
 
     def _scope_tab_id(self) -> Optional[str]:
@@ -434,7 +569,8 @@ class SummaryDialog(QDialog):
                     if draft.in_progress_count:
                         status_parts.append(f"推进 {draft.in_progress_count}")
                     if draft.tomorrow_count:
-                        status_parts.append(f"明日 {draft.tomorrow_count}")
+                        lbl = "后续" if "明日及后续计划" in draft.text else "明日"
+                        status_parts.append(f"{lbl} {draft.tomorrow_count}")
                     elif draft.pending_count:
                         status_parts.append(f"待续 {draft.pending_count}")
                     self._status_label.setText(" · ".join(status_parts))
@@ -462,6 +598,8 @@ class SummaryDialog(QDialog):
                 f"本周累计完成 {draft.completed_count} 项"
                 + (f" · 待续 {draft.pending_count} 项" if draft.pending_count else "")
             )
+        if self.is_preview_mode():
+            self._refresh_preview()
 
     def _on_editor_text_changed(self) -> None:
         if self._loading or self._period_mode != "daily":
@@ -517,6 +655,8 @@ class SummaryDialog(QDialog):
             self._editor.setPlainText(merged)
         finally:
             self._loading = False
+        if self.is_preview_mode():
+            self._refresh_preview()
         self._save_state()
         self._status_label.setText(f"已追加新完成项并保存 {now.strftime('%H:%M')}")
 

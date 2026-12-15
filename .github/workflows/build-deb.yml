@@ -58,11 +58,35 @@ jobs:
             dist/noteanchor_*_all.deb
             dist/SHA256SUMS
 
+      - name: Extract release version
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: release_meta
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
       - name: Publish GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: |
+            ## NoteAnchor 锚记 (v${{ steps.release_meta.outputs.version }})
+
+            **轻量级 Ubuntu 22.04 / 24.04 桌面便签与每日任务提醒工具**（私有内存 ~35 MB · 纯本地零联网 · 零重依赖）
+
+            ### 主要特性
+            - 左侧彩色多标签（6 套马卡龙浅色 + 1 套护眼深灰），支持待办清单与 Markdown 预览便签（`Ctrl+E`）
+            - 「今日 / 明日」一键切换 + 迷你日历任意未来日期排期，到期零点自动升入今日待办
+            - 长期任务「百分比 / 目标计数」行内进度条（满 100% 自动勾选完成）
+            - 纯本地「每日 / 每周总结」草稿生成与 Markdown 预览（`Ctrl+D` / `noteanchor --summary`）
+            - 循环定时提醒与居中强提醒弹窗、X11 贴桌面底层（Wayland 安全降级）、原子写盘与滚动备份
+
+            ### 快速安装 / 平滑升级（Ubuntu 22.04 / 24.04）
+            ```bash
+            sudo apt install ./noteanchor_${{ steps.release_meta.outputs.version }}_all.deb
+            ```
+            > 升级时本地数据 `~/.local/share/noteanchor/data.json` 会完整保留；如旧版正在运行，在顶部托盘退出后重新打开即可生效。
+
+            ---
           files: |
             dist/noteanchor_*_all.deb
             dist/SHA256SUMS

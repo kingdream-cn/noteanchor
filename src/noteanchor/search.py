@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Optional
 
-from noteanchor.models import AppState, NoteTab, TodoItem, local_now
+from noteanchor.models import (
+    AppState,
+    NoteTab,
+    TodoItem,
+    format_scheduled_badge,
+    local_now,
+    today_local_str,
+)
 from noteanchor.recurrence import is_item_overdue, next_trigger_for_item
 
 
@@ -62,6 +69,8 @@ def search_workspace(
     if current.tzinfo is None:
         current = current.astimezone()
     needle = query.strip().lower()
+    today_str = today_local_str(current)
+    tomorrow_str = (current + timedelta(days=1)).strftime("%Y-%m-%d")
     hits: List[SearchHit] = []
 
     for tab in state.active_tabs():
@@ -85,8 +94,16 @@ def search_workspace(
 
                 if needle:
                     extra_tags = []
-                    if item.is_scheduled_future():
-                        extra_tags.append("明日计划")
+                    if item.is_scheduled_future(today_str) and item.scheduled_date:
+                        extra_tags.extend(
+                            [
+                                "明日计划",
+                                "后续计划",
+                                "排期",
+                                item.scheduled_date,
+                                format_scheduled_badge(item.scheduled_date, today_str),
+                            ]
+                        )
                     if item.progress.enabled:
                         extra_tags.append(item.progress.compact_label())
                     haystack = f"{item.text} {tab.title} {rem_badge} {' '.join(extra_tags)}".lower()
@@ -94,10 +111,15 @@ def search_workspace(
                         continue
 
                 snippet_bits = []
-                if item.is_scheduled_future() and item.scheduled_date:
+                if item.is_scheduled_future(today_str) and item.scheduled_date:
                     parts = item.scheduled_date.split("-")
                     md = f"{parts[1]}-{parts[2]}" if len(parts) == 3 else item.scheduled_date
-                    snippet_bits.append(f"明日计划 {md}")
+                    if item.scheduled_date == tomorrow_str:
+                        snippet_bits.append(f"明日计划 {md}")
+                    else:
+                        snippet_bits.append(
+                            f"排期 {format_scheduled_badge(item.scheduled_date, today_str)}"
+                        )
                 if item.progress.enabled:
                     snippet_bits.append(f"进度 {item.progress.compact_label()}")
 
