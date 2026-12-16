@@ -46,6 +46,19 @@ def _extract_note_snippet(content: str, needle_lower: str) -> str:
     return first if len(first) <= 46 else first[:45] + "…"
 
 
+def _extract_task_note_snippet(note: str, needle_lower: str) -> str:
+    lines = [line.strip() for line in note.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    chosen = lines[0]
+    if needle_lower:
+        for line in lines:
+            if needle_lower in line.lower():
+                chosen = line
+                break
+    return chosen if len(chosen) <= 32 else chosen[:31] + "…"
+
+
 def count_active_reminders(state: AppState) -> int:
     count = 0
     for tab in state.active_tabs():
@@ -106,6 +119,8 @@ def search_workspace(
                         )
                     if item.progress.enabled:
                         extra_tags.append(item.progress.compact_label())
+                    if item.note.strip():
+                        extra_tags.append(item.note.strip())
                     haystack = f"{item.text} {tab.title} {rem_badge} {' '.join(extra_tags)}".lower()
                     if needle not in haystack:
                         continue
@@ -122,6 +137,10 @@ def search_workspace(
                         )
                 if item.progress.enabled:
                     snippet_bits.append(f"进度 {item.progress.compact_label()}")
+                if item.note.strip():
+                    note_snip = _extract_task_note_snippet(item.note, needle)
+                    if note_snip:
+                        snippet_bits.append(f"备注：{note_snip}")
 
                 trig = next_trigger_for_item(item, current)
                 next_dt = trig[0] if trig is not None else None

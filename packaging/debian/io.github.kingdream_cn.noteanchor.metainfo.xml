@@ -55,6 +55,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.5.3" date="2026-12-16">
+      <description>
+        <p>Inline task notes displayed cleanly beneath each todo item (auto-clamped to 2 lines with expand/collapse and in-place multi-line editing), synced with daily/weekly summaries, global search, and recurring midnight rollovers.</p>
+        <p xml:lang="zh_CN">新增任务下方轻量行内备注（无备注零占位、有备注默认两行省略可展开/收起、原地多行编辑与右键/标题编辑快捷跳转），并打通每日/每周总结自动带入（支持「含备注」开关）、Ctrl+F 全局检索备注及循环任务跨日重置保留备注。</p>
+      </description>
+    </release>
     <release version="0.5.2" date="2026-12-15">
       <description>
         <p>Fix frameless window dragging and edge resizing on native Wayland compositors (GNOME Mutter) via QWindow.startSystemMove() and startSystemResize().</p>

@@ -383,6 +383,96 @@ def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
         padding: 2px 6px;
         font-size: {font_size}px;
     }}
+    QPushButton.inlineNoteJumpBtn {{
+        background-color: {p.badge_bg};
+        color: {p.badge_text};
+        border: 1px solid {p.border};
+        border-radius: 5px;
+        padding: 2px 6px;
+        font-size: {small_font}px;
+        font-weight: 500;
+    }}
+    QPushButton.inlineNoteJumpBtn:hover {{
+        background-color: {p.accent};
+        border-color: {p.accent};
+        color: #FFFFFF;
+    }}
+    QLabel.todoNote {{
+        color: {p.muted};
+        font-size: {small_font}px;
+        background: transparent;
+        border-left: 2px solid {p.border};
+        padding: 1px 4px 1px 6px;
+        border-radius: 2px;
+    }}
+    QLabel.todoNote:hover {{
+        background-color: {p.hover_bg};
+        border-left: 2px solid {p.accent};
+        color: {p.text};
+    }}
+    QLabel.todoNoteCompleted {{
+        color: {p.muted};
+        font-size: {small_font}px;
+        background: transparent;
+        border-left: 2px solid {p.border};
+        padding: 1px 4px 1px 6px;
+        border-radius: 2px;
+    }}
+    QLabel.todoNoteCompleted:hover {{
+        background-color: {p.hover_bg};
+        border-left: 2px solid {p.accent};
+    }}
+    QPushButton.noteExpandBtn {{
+        background: transparent;
+        color: {p.accent};
+        border: none;
+        padding: 0px 4px;
+        font-size: {max(10, small_font - 1)}px;
+        font-weight: 600;
+        text-align: left;
+    }}
+    QPushButton.noteExpandBtn:hover {{
+        text-decoration: underline;
+    }}
+    QPlainTextEdit.todoNoteEdit {{
+        background-color: {p.input_bg};
+        color: {p.text};
+        border: 1px solid {p.accent};
+        border-radius: 6px;
+        padding: 4px 6px;
+        font-size: {small_font}px;
+        selection-background-color: {p.accent};
+        selection-color: #FFFFFF;
+    }}
+    QLabel.noteEditHint {{
+        color: {p.muted};
+        font-size: {max(10, small_font - 1)}px;
+        background: transparent;
+    }}
+    QPushButton.noteEditCancelBtn {{
+        background: transparent;
+        color: {p.muted};
+        border: 1px solid {p.border};
+        border-radius: 5px;
+        padding: 2px 7px;
+        font-size: {max(10, small_font - 1)}px;
+    }}
+    QPushButton.noteEditCancelBtn:hover {{
+        border-color: {p.accent};
+        color: {p.text};
+    }}
+    QPushButton.noteEditSaveBtn {{
+        background-color: {p.accent};
+        color: #FFFFFF;
+        border: none;
+        border-radius: 5px;
+        padding: 2px 8px;
+        font-size: {max(10, small_font - 1)}px;
+        font-weight: 600;
+    }}
+    QPushButton.noteEditSaveBtn:hover {{
+        background-color: {p.tab_bg};
+    }}
     QPushButton.reminderBadge {{
         background-color: {p.badge_bg};
         color: {p.badge_text};

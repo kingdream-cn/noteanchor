@@ -304,6 +304,7 @@ class MainWindow(QWidget):
         self._todo_view.item_added.connect(self._on_add_todo)
         self._todo_view.item_toggled.connect(self._on_toggle_todo)
         self._todo_view.item_edited.connect(self._on_edit_todo)
+        self._todo_view.item_note_edited.connect(self._on_edit_todo_note)
         self._todo_view.item_reminder_requested.connect(self._on_configure_reminder)
         self._todo_view.item_progress_requested.connect(self._on_configure_progress)
         self._todo_view.item_progress_stepped.connect(self._on_step_progress)
@@ -959,6 +960,22 @@ class MainWindow(QWidget):
         self._save()
         self._refresh_all()
 
+    def _on_edit_todo_note(self, item_id: str, new_note: str) -> None:
+        tab = self._current_tab()
+        item = self._state.find_item(tab.id, item_id)
+        if not item:
+            return
+        cleaned = new_note.strip()
+        if cleaned == item.note.strip():
+            return
+        ts = now_iso()
+        item.note = cleaned
+        item.updated_at = ts
+        tab.updated_at = ts
+        self._state.update_logged_item_note(item.id, cleaned)
+        self._save()
+        self._refresh_all()
+
     def _on_configure_reminder(self, item_id: str) -> None:
         tab = self._current_tab()
         item = self._state.find_item(tab.id, item_id)
@@ -1257,6 +1274,8 @@ class MainWindow(QWidget):
                 ):
                     return
                 self.set_available_update(info)
+                if self._notice_bar.isVisible() and "当前已是最新版本" in self._notice_label.text():
+                    self._notice_bar.hide()
                 if manual:
                     self.open_update_dialog()
                 return

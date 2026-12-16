@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from PyQt5.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPixmap
@@ -14,6 +14,7 @@ from PyQt5.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -96,9 +97,88 @@ class _ProgressTrackWidget(QWidget):
         painter.end()
 
 
+def _visual_col_width(ch: str) -> int:
+    return 2 if ord(ch) > 127 else 1
+
+
+def _collapse_note_preview(
+    note: str,
+    *,
+    max_lines: int = 2,
+    max_cols: int = 36,
+) -> Tuple[str, bool]:
+    """Clamp a task note to at most `max_lines` visual lines without artificial mid-line breaks.
+
+    Preserves explicit user line breaks while letting QLabel word-wrap naturally across the
+    available row width. Returns (preview_text, was_truncated).
+    """
+    raw_lines = [ln.rstrip() for ln in (note or "").strip().splitlines()]
+    if not raw_lines:
+        return ("", False)
+
+    out_lines: List[str] = []
+    used_lines = 0
+    truncated = False
+    trimmed_mid_line = False
+
+    for raw_idx, raw_line in enumerate(raw_lines):
+        has_more_nonempty = any(ln.strip() for ln in raw_lines[raw_idx + 1 :])
+        if not raw_line:
+            if out_lines:
+                if used_lines >= max_lines:
+                    if has_more_nonempty:
+                        truncated = True
+                    break
+                if has_more_nonempty:
+                    out_lines.append("")
+                    used_lines += 1
+            continue
+
+        rem_lines = max_lines - used_lines
+        if rem_lines <= 0:
+            truncated = True
+            break
+
+        rem_cols = rem_lines * max_cols
+        total_cols = sum(_visual_col_width(ch) for ch in raw_line)
+        if total_cols <= rem_cols:
+            out_lines.append(raw_line)
+            used_lines += max(1, (total_cols + max_cols - 1) // max_cols)
+            if used_lines >= max_lines and has_more_nonempty:
+                truncated = True
+                break
+        else:
+            # Reserve 2 visual columns for the trailing ellipsis.
+            cap = max(4, rem_cols - 2)
+            cur: List[str] = []
+            cols = 0
+            for ch in raw_line:
+                w = _visual_col_width(ch)
+                if cols + w > cap and cur:
+                    break
+                cur.append(ch)
+                cols += w
+            out_lines.append("".join(cur))
+            truncated = True
+            trimmed_mid_line = True
+            break
+
+    if truncated and out_lines:
+        last = out_lines[-1].rstrip(" .，,；;、")
+        if trimmed_mid_line and len(last) > 2:
+            # Keep clean ending if we clipped mid-sentence.
+            last = last.rstrip()
+        out_lines[-1] = (last + "…") if last else "…"
+    return ("\n".join(out_lines), truncated)
+
+
 class TodoRowWidget(QFrame):
     toggled = pyqtSignal(str, bool)
     edited = pyqtSignal(str, str)
+    note_edited = pyqtSignal(str, str)
+    note_expand_toggled = pyqtSignal(str)
+    note_edit_after_title_requested = pyqtSignal(str)
+    inline_editor_opened = pyqtSignal(object)
     reminder_clicked = pyqtSignal(str)
     progress_clicked = pyqtSignal(str)
     progress_stepped = pyqtSignal(str, int)  # item_id, direction (-1 or +1)
@@ -114,6 +194,8 @@ class TodoRowWidget(QFrame):
         palette: ThemePalette,
         group_key: str,  # "today", "tomorrow", or "completed"
         parent: Optional[QWidget] = None,
+        *,
+        note_expanded: bool = False,
     ) -> None:
         super().__init__(parent)
         self.item_id = item.id
@@ -121,17 +203,25 @@ class TodoRowWidget(QFrame):
         self.is_completed = group_key == "completed"
         self._item = item
         self._palette = palette
+        self._note_expanded = note_expanded
         self._press_global: Optional[QPoint] = None
         self._press_local: Optional[QPoint] = None
+        self._note_press_global: Optional[QPoint] = None
+        self._note_cancelling = False
+        self._title_jumping_to_note = False
 
         self.setProperty("class", "todoRow")
         self.setObjectName("todoRow")
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._open_context_menu)
 
-        root = QHBoxLayout(self)
+        root = QVBoxLayout(self)
         root.setContentsMargins(2, 5, 4, 5)
-        root.setSpacing(5)
+        root.setSpacing(0)
+
+        top_row = QHBoxLayout()
+        top_row.setContentsMargins(0, 0, 0, 0)
+        top_row.setSpacing(5)
 
         # Subtle drag grip handle on left
         self._grip = QLabel(self)
@@ -141,7 +231,7 @@ class TodoRowWidget(QFrame):
         self._grip.setToolTip("按住上下拖动排序")
         self._grip.setPixmap(svg_icon("grip", palette.muted, 13).pixmap(QSize(13, 13)))
         self._grip.setStyleSheet("background: transparent;")
-        root.addWidget(self._grip, 0, Qt.AlignTop)
+        top_row.addWidget(self._grip, 0, Qt.AlignTop)
 
         # Custom circular checkbox button
         self._check_btn = QToolButton(self)
@@ -151,12 +241,12 @@ class TodoRowWidget(QFrame):
             lambda: self.toggled.emit(self.item_id, not self._item.completed)
         )
         self._apply_checkbox_style()
-        root.addWidget(self._check_btn, 0, Qt.AlignTop)
+        top_row.addWidget(self._check_btn, 0, Qt.AlignTop)
 
-        # Center column: text / inline editor + optional progress bar + badges
-        center = QVBoxLayout()
-        center.setContentsMargins(2, 0, 0, 0)
-        center.setSpacing(4)
+        # Title column (single row alongside right action icons)
+        title_col = QVBoxLayout()
+        title_col.setContentsMargins(2, 0, 0, 0)
+        title_col.setSpacing(0)
 
         self._label = QLabel(item.text, self)
         self._label.setWordWrap(True)
@@ -164,105 +254,30 @@ class TodoRowWidget(QFrame):
         self._label.setProperty(
             "class", "todoTextCompleted" if item.completed else "todoText"
         )
-        self._label.setToolTip("按住上下拖动排序，双击编辑任务内容，右键更多操作")
-        center.addWidget(self._label)
+        self._label.setToolTip("按住上下拖动排序，双击编辑任务内容，右键添加备注或排期")
+        title_col.addWidget(self._label)
 
-        self._editor = QLineEdit(item.text, self)
+        # Inline title editor with quick "备注" jump button (shown only during title edit)
+        self._title_edit_box = QWidget(self)
+        te_layout = QHBoxLayout(self._title_edit_box)
+        te_layout.setContentsMargins(0, 0, 0, 0)
+        te_layout.setSpacing(4)
+
+        self._editor = QLineEdit(item.text, self._title_edit_box)
         self._editor.setProperty("class", "todoInlineEdit")
-        self._editor.hide()
         self._editor.returnPressed.connect(self._commit_edit)
-        center.addWidget(self._editor)
+        te_layout.addWidget(self._editor, 1)
 
-        self._grip.installEventFilter(self)
-        self._label.installEventFilter(self)
-        self._editor.installEventFilter(self)
+        self._jump_note_btn = QPushButton("备注", self._title_edit_box)
+        self._jump_note_btn.setProperty("class", "inlineNoteJumpBtn")
+        self._jump_note_btn.setCursor(Qt.PointingHandCursor)
+        self._jump_note_btn.setToolTip("保存标题并直接编辑下方备注 (Shift+Enter)")
+        self._jump_note_btn.clicked.connect(self._commit_title_and_edit_note)
+        te_layout.addWidget(self._jump_note_btn, 0)
 
-        # Optional inline progress bar for long-term tasks
-        if item.progress.enabled:
-            prog_row = QHBoxLayout()
-            prog_row.setContentsMargins(0, 1, 0, 0)
-            prog_row.setSpacing(4)
-
-            track_bg = "#334155" if palette.is_dark else palette.border
-            track = _ProgressTrackWidget(
-                item.progress.percent(),
-                track_bg,
-                palette.accent,
-                self,
-            )
-            track.ratio_clicked.connect(
-                lambda r: self.progress_ratio_set.emit(self.item_id, r)
-            )
-            track.double_clicked.connect(
-                lambda: self.progress_clicked.emit(self.item_id)
-            )
-            prog_row.addWidget(track, 1)
-
-            prog_lbl = QLabel(item.progress.compact_label(), self)
-            prog_lbl.setProperty("class", "progressLabel")
-            prog_row.addWidget(prog_lbl, 0)
-
-            step_delta = item.progress.step_delta()
-            unit_hint = "%" if item.progress.mode == "percent" else ""
-
-            minus_btn = QToolButton(self)
-            minus_btn.setProperty("class", "progressStepBtn")
-            minus_btn.setText("−")
-            minus_btn.setFixedSize(18, 18)
-            minus_btn.setCursor(Qt.PointingHandCursor)
-            minus_btn.setToolTip(f"减少进度 (-{step_delta}{unit_hint})")
-            minus_btn.clicked.connect(lambda: self.progress_stepped.emit(self.item_id, -1))
-            prog_row.addWidget(minus_btn, 0)
-
-            plus_btn = QToolButton(self)
-            plus_btn.setProperty("class", "progressStepBtn")
-            plus_btn.setText("+")
-            plus_btn.setFixedSize(18, 18)
-            plus_btn.setCursor(Qt.PointingHandCursor)
-            plus_btn.setToolTip(f"推进进度 (+{step_delta}{unit_hint})")
-            plus_btn.clicked.connect(lambda: self.progress_stepped.emit(self.item_id, 1))
-            prog_row.addWidget(plus_btn, 0)
-
-            center.addLayout(prog_row)
-
-        # Badges row (tomorrow tag and/or reminder badge)
-        badge_text, overdue = self._build_badge(item)
-        show_tomorrow_pill = group_key == "tomorrow"
-        if badge_text or show_tomorrow_pill:
-            badges_row = QHBoxLayout()
-            badges_row.setContentsMargins(0, 0, 0, 0)
-            badges_row.setSpacing(5)
-
-            if show_tomorrow_pill:
-                today_ymd = today_local_str()
-                date_label = (
-                    format_scheduled_badge(item.scheduled_date, today_ymd)
-                    if item.scheduled_date
-                    else "明日"
-                )
-                tm_btn = QPushButton(f"{date_label} · 移入今日", self)
-                tm_btn.setCursor(Qt.PointingHandCursor)
-                tm_btn.setProperty("class", "tomorrowPill")
-                tm_btn.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-                tm_btn.setToolTip("点击立即移入今日待办；右键可重新排期到其他日期")
-                tm_btn.clicked.connect(lambda: self.move_day_requested.emit(self.item_id, False))
-                badges_row.addWidget(tm_btn, 0, Qt.AlignLeft)
-
-            if badge_text:
-                badge_btn = QPushButton(badge_text, self)
-                badge_btn.setCursor(Qt.PointingHandCursor)
-                badge_btn.setProperty(
-                    "class", "reminderBadgeOverdue" if overdue else "reminderBadge"
-                )
-                badge_btn.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-                badge_btn.setToolTip("点击修改提醒时间或循环规则")
-                badge_btn.clicked.connect(lambda: self.reminder_clicked.emit(self.item_id))
-                badges_row.addWidget(badge_btn, 0, Qt.AlignLeft)
-
-            badges_row.addStretch(1)
-            center.addLayout(badges_row)
-
-        root.addLayout(center, 1)
+        self._title_edit_box.hide()
+        title_col.addWidget(self._title_edit_box)
+        top_row.addLayout(title_col, 1)
 
         # Right action icons (compact 22x22)
         actions = QHBoxLayout()
@@ -308,11 +323,205 @@ class TodoRowWidget(QFrame):
         del_btn.clicked.connect(lambda: self.deleted.emit(self.item_id))
         actions.addWidget(del_btn)
 
-        root.addLayout(actions, 0)
-        root.setAlignment(actions, Qt.AlignTop)
+        top_row.addLayout(actions, 0)
+        top_row.setAlignment(actions, Qt.AlignTop)
+        root.addLayout(top_row)
+
+        # Full-width indented sub-body below top_row (aligned with title left edge).
+        # Hidden completely when a task has no note, progress, or badges -> 0 extra vertical px.
+        self._sub_body = QWidget(self)
+        sub_layout = QVBoxLayout(self._sub_body)
+        sub_layout.setContentsMargins(41, 3, 2, 1)
+        sub_layout.setSpacing(3)
+
+        # Optional Plan A muted note subtext below title (max 2 lines + expand/collapse)
+        self._note_display_box = QWidget(self._sub_body)
+        self._note_display_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        nd_layout = QVBoxLayout(self._note_display_box)
+        nd_layout.setContentsMargins(0, 0, 0, 0)
+        nd_layout.setSpacing(1)
+
+        note_text = item.note.strip()
+        preview_text, is_truncated = _collapse_note_preview(note_text, max_lines=2)
+        shown_note = note_text if note_expanded else preview_text
+
+        self._note_label = QLabel(shown_note, self._note_display_box)
+        self._note_label.setWordWrap(True)
+        self._note_label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self._note_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        self._note_label.setTextInteractionFlags(Qt.NoTextInteraction)
+        self._note_label.setCursor(Qt.PointingHandCursor)
+        self._note_label.setProperty(
+            "class", "todoNoteCompleted" if item.completed else "todoNote"
+        )
+        self._note_label.setToolTip("点击原地编辑备注（按住拖动仍可排序）")
+        nd_layout.addWidget(self._note_label)
+
+        self._note_expand_btn: Optional[QPushButton] = None
+        if note_text and (is_truncated or note_expanded):
+            exp_btn = QPushButton("收起" if note_expanded else "展开", self._note_display_box)
+            exp_btn.setProperty("class", "noteExpandBtn")
+            exp_btn.setCursor(Qt.PointingHandCursor)
+            exp_btn.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+            exp_btn.clicked.connect(lambda: self.note_expand_toggled.emit(self.item_id))
+            nd_layout.addWidget(exp_btn, 0, Qt.AlignLeft)
+            self._note_expand_btn = exp_btn
+
+        self._note_display_box.setVisible(bool(note_text))
+        sub_layout.addWidget(self._note_display_box)
+
+        # Compact inline multi-line note editor (hidden unless editing note)
+        self._note_edit_box = QFrame(self._sub_body)
+        self._note_edit_box.setProperty("class", "noteEditBox")
+        ne_layout = QVBoxLayout(self._note_edit_box)
+        ne_layout.setContentsMargins(0, 2, 0, 2)
+        ne_layout.setSpacing(4)
+
+        self._note_editor = QPlainTextEdit(self._note_edit_box)
+        self._note_editor.setProperty("class", "todoNoteEdit")
+        self._note_editor.setPlaceholderText("输入任务备注（Ctrl+Enter 保存，Esc 取消，留空即移除）...")
+        self._note_editor.setFixedHeight(62)
+        ne_layout.addWidget(self._note_editor)
+
+        ne_bar = QHBoxLayout()
+        ne_bar.setContentsMargins(0, 0, 0, 0)
+        ne_bar.setSpacing(4)
+
+        self._note_clear_btn = QPushButton("清空", self._note_edit_box)
+        self._note_clear_btn.setProperty("class", "noteEditCancelBtn")
+        self._note_clear_btn.setCursor(Qt.PointingHandCursor)
+        self._note_clear_btn.setToolTip("清空并移除此条备注")
+        self._note_clear_btn.clicked.connect(self._clear_note_edit)
+        self._note_clear_btn.setVisible(bool(note_text))
+        ne_bar.addWidget(self._note_clear_btn, 0)
+
+        ne_hint = QLabel("Ctrl+Enter 保存", self._note_edit_box)
+        ne_hint.setProperty("class", "noteEditHint")
+        ne_bar.addWidget(ne_hint, 1)
+
+        self._note_cancel_btn = QPushButton("取消", self._note_edit_box)
+        self._note_cancel_btn.setProperty("class", "noteEditCancelBtn")
+        self._note_cancel_btn.setCursor(Qt.PointingHandCursor)
+        self._note_cancel_btn.clicked.connect(self._cancel_note_edit)
+        ne_bar.addWidget(self._note_cancel_btn, 0)
+
+        self._note_save_btn = QPushButton("保存", self._note_edit_box)
+        self._note_save_btn.setProperty("class", "noteEditSaveBtn")
+        self._note_save_btn.setCursor(Qt.PointingHandCursor)
+        self._note_save_btn.clicked.connect(self._commit_note_edit)
+        ne_bar.addWidget(self._note_save_btn, 0)
+
+        ne_layout.addLayout(ne_bar)
+        self._note_edit_box.hide()
+        sub_layout.addWidget(self._note_edit_box)
+
+        self._grip.installEventFilter(self)
+        self._label.installEventFilter(self)
+        self._editor.installEventFilter(self)
+        self._note_label.installEventFilter(self)
+        self._note_editor.installEventFilter(self)
+
+        # Optional inline progress bar for long-term tasks
+        if item.progress.enabled:
+            prog_row = QHBoxLayout()
+            prog_row.setContentsMargins(0, 1, 0, 0)
+            prog_row.setSpacing(4)
+
+            track_bg = "#334155" if palette.is_dark else palette.border
+            track = _ProgressTrackWidget(
+                item.progress.percent(),
+                track_bg,
+                palette.accent,
+                self._sub_body,
+            )
+            track.ratio_clicked.connect(
+                lambda r: self.progress_ratio_set.emit(self.item_id, r)
+            )
+            track.double_clicked.connect(
+                lambda: self.progress_clicked.emit(self.item_id)
+            )
+            prog_row.addWidget(track, 1)
+
+            prog_lbl = QLabel(item.progress.compact_label(), self._sub_body)
+            prog_lbl.setProperty("class", "progressLabel")
+            prog_row.addWidget(prog_lbl, 0)
+
+            step_delta = item.progress.step_delta()
+            unit_hint = "%" if item.progress.mode == "percent" else ""
+
+            minus_btn = QToolButton(self._sub_body)
+            minus_btn.setProperty("class", "progressStepBtn")
+            minus_btn.setText("−")
+            minus_btn.setFixedSize(18, 18)
+            minus_btn.setCursor(Qt.PointingHandCursor)
+            minus_btn.setToolTip(f"减少进度 (-{step_delta}{unit_hint})")
+            minus_btn.clicked.connect(lambda: self.progress_stepped.emit(self.item_id, -1))
+            prog_row.addWidget(minus_btn, 0)
+
+            plus_btn = QToolButton(self._sub_body)
+            plus_btn.setProperty("class", "progressStepBtn")
+            plus_btn.setText("+")
+            plus_btn.setFixedSize(18, 18)
+            plus_btn.setCursor(Qt.PointingHandCursor)
+            plus_btn.setToolTip(f"推进进度 (+{step_delta}{unit_hint})")
+            plus_btn.clicked.connect(lambda: self.progress_stepped.emit(self.item_id, 1))
+            prog_row.addWidget(plus_btn, 0)
+
+            sub_layout.addLayout(prog_row)
+
+        # Badges row (tomorrow tag and/or reminder badge)
+        badge_text, overdue = self._build_badge(item)
+        show_tomorrow_pill = group_key == "tomorrow"
+        if badge_text or show_tomorrow_pill:
+            badges_row = QHBoxLayout()
+            badges_row.setContentsMargins(0, 0, 0, 0)
+            badges_row.setSpacing(5)
+
+            if show_tomorrow_pill:
+                today_ymd = today_local_str()
+                date_label = (
+                    format_scheduled_badge(item.scheduled_date, today_ymd)
+                    if item.scheduled_date
+                    else "明日"
+                )
+                tm_btn = QPushButton(f"{date_label} · 移入今日", self._sub_body)
+                tm_btn.setCursor(Qt.PointingHandCursor)
+                tm_btn.setProperty("class", "tomorrowPill")
+                tm_btn.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+                tm_btn.setToolTip("点击立即移入今日待办；右键可重新排期到其他日期")
+                tm_btn.clicked.connect(lambda: self.move_day_requested.emit(self.item_id, False))
+                badges_row.addWidget(tm_btn, 0, Qt.AlignLeft)
+
+            if badge_text:
+                badge_btn = QPushButton(badge_text, self._sub_body)
+                badge_btn.setCursor(Qt.PointingHandCursor)
+                badge_btn.setProperty(
+                    "class", "reminderBadgeOverdue" if overdue else "reminderBadge"
+                )
+                badge_btn.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+                badge_btn.setToolTip("点击修改提醒时间或循环规则")
+                badge_btn.clicked.connect(lambda: self.reminder_clicked.emit(self.item_id))
+                badges_row.addWidget(badge_btn, 0, Qt.AlignLeft)
+
+            badges_row.addStretch(1)
+            sub_layout.addLayout(badges_row)
+
+        self._has_non_note_sub = bool(item.progress.enabled or badge_text or show_tomorrow_pill)
+        self._sub_body.setVisible(bool(note_text) or self._has_non_note_sub)
+        root.addWidget(self._sub_body)
 
     def _open_context_menu(self, pos: QPoint) -> None:
         menu = QMenu(self)
+        has_note = bool(self._item.note.strip())
+        act_note = menu.addAction(
+            svg_icon("note", self._palette.accent, 14),
+            "编辑备注..." if has_note else "添加备注...",
+        )
+        act_clear_note = (
+            menu.addAction("清空备注") if has_note else None
+        )
+        menu.addSeparator()
+
         act_move_day = None
         act_pick_date = None
         if self.group_key == "today":
@@ -342,7 +551,11 @@ class TodoRowWidget(QFrame):
         chosen = menu.exec_(self.mapToGlobal(pos))
         if chosen is None:
             return
-        if act_move_day is not None and chosen == act_move_day:
+        if chosen == act_note:
+            self.start_note_editing()
+        elif act_clear_note is not None and chosen == act_clear_note:
+            self.note_edited.emit(self.item_id, "")
+        elif act_move_day is not None and chosen == act_move_day:
             self.move_day_requested.emit(self.item_id, self.group_key == "today")
         elif act_pick_date is not None and chosen == act_pick_date:
             self.schedule_pick_requested.emit(self.item_id, self)
@@ -409,42 +622,126 @@ class TodoRowWidget(QFrame):
         else:
             self.setStyleSheet("")
 
+    def _is_editing_any(self) -> bool:
+        return self._title_edit_box.isVisible() or self._note_edit_box.isVisible()
+
     def start_editing(self) -> None:
         self._press_global = None
         self._press_local = None
+        self._note_press_global = None
+        self._title_jumping_to_note = False
         self._label.hide()
         self._editor.setText(self._item.text)
-        self._editor.show()
+        self._title_edit_box.show()
         self._editor.setFocus()
         self._editor.selectAll()
 
     def _commit_edit(self) -> None:
-        if not self._editor.isVisible():
+        if not self._title_edit_box.isVisible():
             return
         new_text = self._editor.text().strip()
-        self._editor.hide()
+        self._title_edit_box.hide()
         self._label.show()
         if new_text and new_text != self._item.text:
-            self.edited.emit(self.item_id, new_text)
+            QTimer.singleShot(0, lambda t=new_text: self.edited.emit(self.item_id, t))
+
+    def _commit_title_and_edit_note(self) -> None:
+        if not self._title_edit_box.isVisible():
+            self.start_note_editing()
+            return
+        self._title_jumping_to_note = True
+        new_text = self._editor.text().strip()
+        self._title_edit_box.hide()
+        self._label.show()
+        if new_text and new_text != self._item.text:
+            self.note_edit_after_title_requested.emit(self.item_id)
+            QTimer.singleShot(0, lambda t=new_text: self.edited.emit(self.item_id, t))
+        else:
+            self._title_jumping_to_note = False
+            self.start_note_editing()
 
     def _cancel_edit(self) -> None:
-        self._editor.hide()
+        self._title_jumping_to_note = False
+        self._title_edit_box.hide()
         self._label.show()
 
+    def _check_title_focus_out(self) -> None:
+        if self._title_jumping_to_note or not self._title_edit_box.isVisible():
+            return
+        fw = QApplication.focusWidget()
+        if fw in (self._editor, self._jump_note_btn):
+            return
+        self._commit_edit()
+
+    def start_note_editing(self) -> None:
+        self._press_global = None
+        self._press_local = None
+        self._note_press_global = None
+        self._note_cancelling = False
+        self._sub_body.show()
+        self._note_display_box.hide()
+        self._note_editor.setPlainText(self._item.note)
+        self._note_clear_btn.setVisible(bool(self._item.note.strip()))
+        self._note_edit_box.show()
+        self._note_editor.setFocus()
+        cursor = self._note_editor.textCursor()
+        cursor.movePosition(cursor.End)
+        self._note_editor.setTextCursor(cursor)
+        self.inline_editor_opened.emit(self)
+
+    def _commit_note_edit(self) -> None:
+        if not self._note_edit_box.isVisible():
+            return
+        new_note = self._note_editor.toPlainText().strip()
+        self._note_edit_box.hide()
+        self._note_display_box.setVisible(bool(new_note))
+        self._sub_body.setVisible(bool(new_note) or self._has_non_note_sub)
+        if new_note != self._item.note.strip():
+            QTimer.singleShot(0, lambda n=new_note: self.note_edited.emit(self.item_id, n))
+
+    def _clear_note_edit(self) -> None:
+        self._note_cancelling = True
+        self._note_edit_box.hide()
+        self._note_display_box.hide()
+        self._sub_body.setVisible(self._has_non_note_sub)
+        if self._item.note.strip():
+            QTimer.singleShot(0, lambda: self.note_edited.emit(self.item_id, ""))
+
+    def _cancel_note_edit(self) -> None:
+        self._note_cancelling = True
+        self._note_edit_box.hide()
+        has_note = bool(self._item.note.strip())
+        self._note_display_box.setVisible(has_note)
+        self._sub_body.setVisible(has_note or self._has_non_note_sub)
+
+    def _check_note_focus_out(self) -> None:
+        if self._note_cancelling or not self._note_edit_box.isVisible():
+            return
+        fw = QApplication.focusWidget()
+        if fw in (
+            self._note_editor,
+            self._note_save_btn,
+            self._note_cancel_btn,
+            self._note_clear_btn,
+        ):
+            return
+        self._commit_note_edit()
+
     def _maybe_start_drag(self, global_pos: QPoint) -> bool:
-        if self._press_global is None or self._press_local is None or self._editor.isVisible():
+        if self._press_global is None or self._press_local is None or self._is_editing_any():
             return False
         threshold = max(4, QApplication.startDragDistance() // 2)
         if (global_pos - self._press_global).manhattanLength() >= threshold:
             hotspot = self._press_local
             self._press_global = None
             self._press_local = None
+            self._note_press_global = None
             self.drag_requested.emit(self, global_pos, hotspot)
             return True
         return False
 
     def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.LeftButton and not self._editor.isVisible():
+        if event.button() == Qt.LeftButton and not self._is_editing_any():
             self._press_global = event.globalPos()
             self._press_local = event.pos()
             event.accept()
@@ -468,7 +765,7 @@ class TodoRowWidget(QFrame):
                 self.start_editing()
                 return True
             if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
-                if not self._editor.isVisible():
+                if not self._is_editing_any():
                     self._press_global = event.globalPos()
                     self._press_local = obj.mapTo(self, event.pos())
                     return True
@@ -479,12 +776,52 @@ class TodoRowWidget(QFrame):
                 self._press_global = None
                 self._press_local = None
                 return False
+        if obj is self._note_label:
+            if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                if not self._is_editing_any():
+                    self._note_press_global = event.globalPos()
+                    self._press_global = event.globalPos()
+                    self._press_local = obj.mapTo(self, event.pos())
+                    return True
+            if event.type() == QEvent.MouseMove and (event.buttons() & Qt.LeftButton):
+                if self._maybe_start_drag(event.globalPos()):
+                    return True
+            if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+                start_pt = self._note_press_global
+                self._note_press_global = None
+                self._press_global = None
+                self._press_local = None
+                if start_pt is not None and (event.globalPos() - start_pt).manhattanLength() < 4:
+                    self.start_note_editing()
+                    return True
+                return False
         if obj is self._editor:
-            if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
-                self._cancel_edit()
-                return True
+            if event.type() == QEvent.KeyPress:
+                if event.key() == Qt.Key_Escape:
+                    self._cancel_edit()
+                    return True
+                if (
+                    event.key() in (Qt.Key_Return, Qt.Key_Enter)
+                    and (event.modifiers() & Qt.ShiftModifier)
+                ):
+                    self._commit_title_and_edit_note()
+                    return True
             if event.type() == QEvent.FocusOut:
-                self._commit_edit()
+                QTimer.singleShot(0, self._check_title_focus_out)
+                return False
+        if obj is self._note_editor:
+            if event.type() == QEvent.KeyPress:
+                if event.key() == Qt.Key_Escape:
+                    self._cancel_note_edit()
+                    return True
+                if (
+                    event.key() in (Qt.Key_Return, Qt.Key_Enter)
+                    and (event.modifiers() & Qt.ControlModifier)
+                ):
+                    self._commit_note_edit()
+                    return True
+            if event.type() == QEvent.FocusOut:
+                QTimer.singleShot(0, self._check_note_focus_out)
                 return False
         return super().eventFilter(obj, event)
 
@@ -704,6 +1041,7 @@ class TodoView(QWidget):
     item_added = pyqtSignal(str, object)  # text, scheduled_date (None or "YYYY-MM-DD")
     item_toggled = pyqtSignal(str, bool)
     item_edited = pyqtSignal(str, str)
+    item_note_edited = pyqtSignal(str, str)
     item_reminder_requested = pyqtSignal(str)
     item_progress_requested = pyqtSignal(str)
     item_progress_stepped = pyqtSignal(str, int)
@@ -721,6 +1059,8 @@ class TodoView(QWidget):
         self._last_tab: Optional[NoteTab] = None
         self._target_scheduled_date: Optional[str] = None
         self._calendar_popup = None
+        self._expanded_note_ids: Set[str] = set()
+        self._pending_note_edit_item_id: Optional[str] = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 0)
@@ -923,12 +1263,32 @@ class TodoView(QWidget):
         if self._last_tab is not None:
             self.render_tab(self._last_tab, self._palette)
 
+    def _toggle_note_expanded(self, item_id: str) -> None:
+        if item_id in self._expanded_note_ids:
+            self._expanded_note_ids.discard(item_id)
+        else:
+            self._expanded_note_ids.add(item_id)
+        if self._last_tab is not None:
+            vbar = self._scroll.verticalScrollBar()
+            prev_scroll = vbar.value()
+            self.render_tab(self._last_tab, self._palette)
+            QTimer.singleShot(0, lambda v=prev_scroll: self._scroll.verticalScrollBar().setValue(v))
+
+    def _queue_note_edit_after_title(self, item_id: str) -> None:
+        self._pending_note_edit_item_id = item_id
+
+    def _on_inline_editor_opened(self, row: TodoRowWidget) -> None:
+        QTimer.singleShot(0, lambda r=row: self._scroll.ensureWidgetVisible(r, 0, 24))
+
     def render_tab(self, tab: NoteTab, palette: ThemePalette) -> None:
         self._last_tab = tab
         self._palette = palette
         self._sync_day_controls()
         self._list_widget.cancel_drag()
         self._list_widget.set_accent(palette.accent)
+        pending_note_id = self._pending_note_edit_item_id
+        self._pending_note_edit_item_id = None
+        rebuilt_rows: Dict[str, TodoRowWidget] = {}
 
         while self._list_layout.count():
             child = self._list_layout.takeAt(0)
@@ -956,7 +1316,7 @@ class TodoView(QWidget):
             self._list_layout.addWidget(empty)
         else:
             for item in today_pending:
-                self._add_row(item, palette, "today")
+                rebuilt_rows[item.id] = self._add_row(item, palette, "today")
 
             if tomorrow_items:
                 arrow = "▾" if self._tomorrow_expanded else "▸"
@@ -976,14 +1336,14 @@ class TodoView(QWidget):
 
                 if self._tomorrow_expanded:
                     for item in tomorrow_items:
-                        self._add_row(item, palette, "tomorrow")
+                        rebuilt_rows[item.id] = self._add_row(item, palette, "tomorrow")
 
             if completed:
                 divider = QLabel(f"已完成（{len(completed)}）", self._list_widget)
                 divider.setObjectName("completedDivider")
                 self._list_layout.addWidget(divider)
                 for item in completed:
-                    self._add_row(item, palette, "completed")
+                    rebuilt_rows[item.id] = self._add_row(item, palette, "completed")
 
         clearable = sum(1 for it in completed if not it.reminder.is_recurring())
         parts = [f"待完成 {len(today_pending)} 项"]
@@ -996,10 +1356,24 @@ class TodoView(QWidget):
         self._status_label.setText(" · ".join(parts))
         self._clear_btn.setVisible(clearable > 0)
 
-    def _add_row(self, item: TodoItem, palette: ThemePalette, group_key: str) -> None:
-        row = TodoRowWidget(item, palette, group_key, self._list_widget)
+        if pending_note_id and pending_note_id in rebuilt_rows:
+            target_row = rebuilt_rows[pending_note_id]
+            QTimer.singleShot(0, target_row.start_note_editing)
+
+    def _add_row(self, item: TodoItem, palette: ThemePalette, group_key: str) -> TodoRowWidget:
+        row = TodoRowWidget(
+            item,
+            palette,
+            group_key,
+            self._list_widget,
+            note_expanded=(item.id in self._expanded_note_ids),
+        )
         row.toggled.connect(self.item_toggled.emit)
         row.edited.connect(self.item_edited.emit)
+        row.note_edited.connect(self.item_note_edited.emit)
+        row.note_expand_toggled.connect(self._toggle_note_expanded)
+        row.note_edit_after_title_requested.connect(self._queue_note_edit_after_title)
+        row.inline_editor_opened.connect(self._on_inline_editor_opened)
         row.reminder_clicked.connect(self.item_reminder_requested.emit)
         row.progress_clicked.connect(self.item_progress_requested.emit)
         row.progress_stepped.connect(self.item_progress_stepped.emit)
@@ -1009,3 +1383,4 @@ class TodoView(QWidget):
         row.deleted.connect(self.item_deleted.emit)
         row.drag_requested.connect(self._list_widget.begin_pointer_drag)
         self._list_layout.addWidget(row)
+        return row

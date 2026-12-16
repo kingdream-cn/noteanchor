@@ -46,6 +46,17 @@ def clean_task_title(text: str) -> str:
     return cleaned or stripped
 
 
+def summarize_task_note(note: str, max_chars: int = 80) -> str:
+    """Compact a multi-line task note into a tidy single-line summary detail."""
+    lines = [" ".join(ln.split()) for ln in (note or "").splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    joined = "；".join(lines)
+    if len(joined) <= max_chars:
+        return joined
+    return joined[: max(1, max_chars - 1)].rstrip("；;、, ") + "…"
+
+
 def parse_ymd(date_ymd: str) -> date:
     return datetime.strptime(date_ymd, "%Y-%m-%d").date()
 
@@ -87,12 +98,15 @@ def get_day_completed_records(
     # For today, also include any checked tasks completed today that haven't been logged yet.
     today = today_local_str(now)
     if date_ymd == today:
+        live_notes = {}
         for tab in state.active_tabs():
             if tab.tab_type != "todo":
                 continue
             if scope_tab_id and tab.id != scope_tab_id:
                 continue
             for item in tab.active_items():
+                if item.note.strip():
+                    live_notes[item.id] = item.note.strip()
                 if not item.completed or item.id in seen:
                     continue
                 stamp = item.completed_at or item.updated_at or ""
@@ -104,9 +118,13 @@ def get_day_completed_records(
                             tab_title=tab.title,
                             text=item.text,
                             completed_at=stamp,
+                            note=item.note.strip(),
                         )
                     )
                     seen.add(item.id)
+        for rec in records:
+            if not rec.note and rec.item_id in live_notes:
+                rec.note = live_notes[rec.item_id]
 
     return records
 
@@ -139,12 +157,15 @@ def get_day_progress_records(
     # For today, also pick up live in-progress items updated today not yet in log.
     today = today_local_str(now)
     if date_ymd == today:
+        live_notes = {}
         for tab in state.active_tabs():
             if tab.tab_type != "todo":
                 continue
             if scope_tab_id and tab.id != scope_tab_id:
                 continue
             for item in tab.active_items():
+                if item.note.strip():
+                    live_notes[item.id] = item.note.strip()
                 if item.completed or not item.progress.enabled:
                     continue
                 if item.id in excluded or item.id in seen:
@@ -162,9 +183,13 @@ def get_day_progress_records(
                             unit=item.progress.unit.strip(),
                             percent=item.progress.percent(),
                             updated_at=item.updated_at,
+                            note=item.note.strip(),
                         )
                     )
                     seen.add(item.id)
+        for rec in records:
+            if not rec.note and rec.item_id in live_notes:
+                rec.note = live_notes[rec.item_id]
 
     return records
 
@@ -271,6 +296,7 @@ def build_daily_summary(
     format_mode: str = "markdown",  # "markdown" or "plain"
     scope_tab_id: Optional[str] = None,
     include_pending: bool = True,
+    include_notes: bool = True,
     now: Optional[datetime] = None,
 ) -> SummaryDraft:
     current = now if now is not None else local_now()
@@ -324,12 +350,25 @@ def build_daily_summary(
         lines = [overview]
         if len(titles) > 3:
             lines.append("全部完成项：" + "；".join(titles) + "。")
+        if include_notes:
+            note_details = []
+            for rec in records:
+                t = clean_task_title(rec.text)
+                n_txt = summarize_task_note(rec.note, max_chars=60)
+                if t and n_txt:
+                    note_details.append(f"{t}（{n_txt}）")
+            if note_details:
+                lines.append("完成备注：" + "；".join(note_details) + "。")
         if progress_records and len(titles) > 0:
-            p_list = [
-                f"{clean_task_title(r.text)}（{r.summary_label()}）"
-                for r in progress_records
-                if clean_task_title(r.text)
-            ]
+            p_list = []
+            for r in progress_records:
+                rt = clean_task_title(r.text)
+                if not rt:
+                    continue
+                rn = summarize_task_note(r.note, max_chars=44) if include_notes else ""
+                p_list.append(
+                    f"{rt}（{r.summary_label()}，{rn}）" if rn else f"{rt}（{r.summary_label()}）"
+                )
             if p_list:
                 lines.append("长期任务进展：" + "；".join(p_list) + "。")
         if tomorrow_items:
@@ -344,9 +383,14 @@ def build_daily_summary(
     else:
         lines = [f"### 每日总结（{header_label}）", "", overview]
         lines.extend(["", "#### 今日完成" if is_today else "#### 当日完成"])
-        if titles:
-            for idx, title in enumerate(titles, start=1):
-                lines.append(f"{idx}. **{title}**：")
+        completed_entries = [
+            (clean_task_title(r.text), summarize_task_note(r.note) if include_notes else "")
+            for r in records
+            if clean_task_title(r.text)
+        ]
+        if completed_entries:
+            for idx, (title, note_snip) in enumerate(completed_entries, start=1):
+                lines.append(f"{idx}. **{title}**：{note_snip}" if note_snip else f"{idx}. **{title}**：")
         else:
             lines.append("- （暂无已完成项，可在此手动补充）")
 
@@ -355,7 +399,9 @@ def build_daily_summary(
             for rec in progress_records:
                 t = clean_task_title(rec.text)
                 if t:
-                    lines.append(f"- **{t}**（当前进度 {rec.summary_label()}）：")
+                    note_snip = summarize_task_note(rec.note) if include_notes else ""
+                    suffix = note_snip if note_snip else ""
+                    lines.append(f"- **{t}**（当前进度 {rec.summary_label()}）：{suffix}")
 
         future_heading = "#### 明日及后续计划" if has_later_future else "#### 明日计划"
 
@@ -363,10 +409,27 @@ def build_daily_summary(
             t = clean_task_title(item.text)
             if not t:
                 return ""
+            note_part = ""
+            if include_notes and item.note.strip():
+                snip = summarize_task_note(item.note, max_chars=44)
+                if snip:
+                    note_part = f" — {snip}"
             if item.scheduled_date and item.scheduled_date > tomorrow_ymd:
                 badge = format_scheduled_badge(item.scheduled_date, today)
-                return f"- [{badge}] {t}"
-            return f"- {t}"
+                return f"- [{badge}] {t}{note_part}"
+            return f"- {t}{note_part}"
+
+        def _format_pending_bullet(item: TodoItem) -> str:
+            t = clean_task_title(item.text)
+            if not t:
+                return ""
+            prog_note = f"（进度 {item.progress.compact_label()}）" if item.progress.enabled else ""
+            note_part = ""
+            if include_notes and item.note.strip():
+                snip = summarize_task_note(item.note, max_chars=44)
+                if snip:
+                    note_part = f" — {snip}"
+            return f"- {t}{prog_note}{note_part}"
 
         if tomorrow_items and today_pending:
             lines.extend(["", future_heading])
@@ -376,10 +439,9 @@ def build_daily_summary(
                     lines.append(bullet)
             lines.extend(["", "#### 今日未完成（顺延）"])
             for _, item in today_pending:
-                t = clean_task_title(item.text)
-                if t:
-                    prog_note = f"（进度 {item.progress.compact_label()}）" if item.progress.enabled else ""
-                    lines.append(f"- {t}{prog_note}")
+                bullet = _format_pending_bullet(item)
+                if bullet:
+                    lines.append(bullet)
         elif tomorrow_items:
             lines.extend(["", future_heading])
             for _, item in tomorrow_items:
@@ -389,10 +451,9 @@ def build_daily_summary(
         elif today_pending:
             lines.extend(["", "#### 明日待续"])
             for _, item in today_pending:
-                t = clean_task_title(item.text)
-                if t:
-                    prog_note = f"（进度 {item.progress.compact_label()}）" if item.progress.enabled else ""
-                    lines.append(f"- {t}{prog_note}")
+                bullet = _format_pending_bullet(item)
+                if bullet:
+                    lines.append(bullet)
         text = "\n".join(lines)
 
     return SummaryDraft(
@@ -413,6 +474,7 @@ def build_weekly_summary(
     format_mode: str = "markdown",
     scope_tab_id: Optional[str] = None,
     include_pending: bool = True,
+    include_notes: bool = True,
     now: Optional[datetime] = None,
 ) -> SummaryDraft:
     current = now if now is not None else local_now()
@@ -479,11 +541,25 @@ def build_weekly_summary(
         for day_ymd, recs in day_buckets:
             d = parse_ymd(day_ymd)
             wd = WEEKDAY_LABELS[d.weekday()]
-            day_titles = [clean_task_title(r.text) for r in recs if clean_task_title(r.text)]
-            if day_titles:
-                lines.append(f"周{wd}（{d.strftime('%m-%d')}）：" + "；".join(day_titles) + "。")
+            day_items = []
+            for r in recs:
+                rt = clean_task_title(r.text)
+                if not rt:
+                    continue
+                rn = summarize_task_note(r.note, max_chars=44) if include_notes else ""
+                day_items.append(f"{rt}（{rn}）" if rn else rt)
+            if day_items:
+                lines.append(f"周{wd}（{d.strftime('%m-%d')}）：" + "；".join(day_items) + "。")
         if weekly_progress:
-            p_list = [f"{clean_task_title(r.text)}（{r.summary_label()}）" for r in weekly_progress]
+            p_list = []
+            for r in weekly_progress:
+                rt = clean_task_title(r.text)
+                if not rt:
+                    continue
+                rn = summarize_task_note(r.note, max_chars=44) if include_notes else ""
+                p_list.append(
+                    f"{rt}（{r.summary_label()}，{rn}）" if rn else f"{rt}（{r.summary_label()}）"
+                )
             lines.append("长期任务进展：" + "；".join(p_list) + "。")
         if pending:
             pend_titles = [clean_task_title(it.text) for _, it in pending if clean_task_title(it.text)]
@@ -500,7 +576,8 @@ def build_weekly_summary(
                 for idx, rec in enumerate(recs, start=1):
                     t = clean_task_title(rec.text)
                     if t:
-                        lines.append(f"{idx}. **{t}**：")
+                        note_snip = summarize_task_note(rec.note) if include_notes else ""
+                        lines.append(f"{idx}. **{t}**：{note_snip}" if note_snip else f"{idx}. **{t}**：")
         else:
             lines.extend(["", "- （本周暂无已完成记录）"])
 
@@ -509,7 +586,12 @@ def build_weekly_summary(
             for rec in weekly_progress:
                 t = clean_task_title(rec.text)
                 if t:
-                    lines.append(f"- **{t}**（当前进度 {rec.summary_label()}）：")
+                    note_snip = summarize_task_note(rec.note) if include_notes else ""
+                    lines.append(
+                        f"- **{t}**（当前进度 {rec.summary_label()}）：{note_snip}"
+                        if note_snip
+                        else f"- **{t}**（当前进度 {rec.summary_label()}）："
+                    )
 
         if pending:
             lines.extend(["", "#### 未完成 / 下周待续"])
@@ -517,7 +599,12 @@ def build_weekly_summary(
                 t = clean_task_title(item.text)
                 if t:
                     prog_note = f"（进度 {item.progress.compact_label()}）" if item.progress.enabled else ""
-                    lines.append(f"- {t}{prog_note}")
+                    note_part = ""
+                    if include_notes and item.note.strip():
+                        snip = summarize_task_note(item.note, max_chars=44)
+                        if snip:
+                            note_part = f" — {snip}"
+                    lines.append(f"- {t}{prog_note}{note_part}")
         text = "\n".join(lines)
 
     return SummaryDraft(
@@ -543,14 +630,20 @@ def append_new_completions_to_draft(
     new_records: List[DailyCompletionRecord],
     *,
     format_mode: str = "markdown",
+    include_notes: bool = True,
 ) -> str:
     """Append newly completed tasks into an edited draft without overwriting user notes."""
-    titles = [clean_task_title(r.text) for r in new_records if clean_task_title(r.text)]
-    if not titles:
+    entries = [
+        (clean_task_title(r.text), summarize_task_note(r.note) if include_notes else "")
+        for r in new_records
+        if clean_task_title(r.text)
+    ]
+    if not entries:
         return existing_draft
 
     if format_mode == "plain":
-        addition = "补充完成：" + "、".join(titles) + "。"
+        bits = [f"{t}（{n}）" if n else t for t, n in entries]
+        addition = "补充完成：" + "、".join(bits) + "。"
         base = existing_draft.rstrip()
         return f"{base}\n{addition}" if base else addition
 
@@ -573,8 +666,10 @@ def append_new_completions_to_draft(
             insert_at = i
 
     appended_lines = [
-        f"{max_num + offset}. **{title}**："
-        for offset, title in enumerate(titles, start=1)
+        f"{max_num + offset}. **{title}**：{note_snip}"
+        if note_snip
+        else f"{max_num + offset}. **{title}**："
+        for offset, (title, note_snip) in enumerate(entries, start=1)
     ]
 
     if insert_at is not None:

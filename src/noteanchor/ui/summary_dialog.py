@@ -181,10 +181,17 @@ class SummaryDialog(QDialog):
         self._scope_combo.currentIndexChanged.connect(self._on_format_or_filter_changed)
         opt_row.addWidget(self._scope_combo)
 
-        self._pending_chk = QCheckBox("含明日待续", self)
+        self._pending_chk = QCheckBox("含待续", self)
         self._pending_chk.setChecked(True)
+        self._pending_chk.setToolTip("包含明日/后续计划及今日未完成待办")
         self._pending_chk.toggled.connect(self._on_format_or_filter_changed)
         opt_row.addWidget(self._pending_chk)
+
+        self._notes_chk = QCheckBox("含备注", self)
+        self._notes_chk.setChecked(True)
+        self._notes_chk.setToolTip("自动将每条待办下方的任务备注带入总结草稿")
+        self._notes_chk.toggled.connect(self._on_format_or_filter_changed)
+        opt_row.addWidget(self._notes_chk)
         opt_row.addStretch(1)
 
         self._preview_btn = QPushButton("预览", self)
@@ -523,6 +530,7 @@ class SummaryDialog(QDialog):
         today_str = today_local_str(now)
         scope_tab = self._scope_tab_id()
         include_pending = self._pending_chk.isChecked()
+        include_notes = self._notes_chk.isChecked()
 
         self._next_btn.setEnabled(self._anchor_ymd < today_str)
         self._today_btn.setEnabled(self._anchor_ymd != today_str)
@@ -534,6 +542,7 @@ class SummaryDialog(QDialog):
                 format_mode=self._format_mode,
                 scope_tab_id=scope_tab,
                 include_pending=include_pending,
+                include_notes=include_notes,
                 now=now,
             )
             self._date_label.setText(draft.header_label)
@@ -583,6 +592,7 @@ class SummaryDialog(QDialog):
                 format_mode=self._format_mode,
                 scope_tab_id=scope_tab,
                 include_pending=include_pending,
+                include_notes=include_notes,
                 now=now,
             )
             self._date_label.setText(draft.header_label)
@@ -637,6 +647,7 @@ class SummaryDialog(QDialog):
             self._editor.toPlainText(),
             self._unsynced_records,
             format_mode=self._format_mode,
+            include_notes=self._notes_chk.isChecked(),
         )
         state = self._get_state()
         now = local_now()

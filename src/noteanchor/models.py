@@ -288,6 +288,7 @@ class ProgressConfig:
 class TodoItem:
     id: str = field(default_factory=new_id)
     text: str = ""
+    note: str = ""
     completed: bool = False
     completed_at: Optional[str] = None
     scheduled_date: Optional[str] = None  # YYYY-MM-DD for future/tomorrow planned tasks
@@ -307,6 +308,7 @@ class TodoItem:
         data: Dict[str, Any] = {
             "id": self.id,
             "text": self.text,
+            "note": self.note,
             "completed": bool(self.completed),
             "completed_at": self.completed_at,
             "scheduled_date": self.scheduled_date,
@@ -328,6 +330,9 @@ class TodoItem:
         text = raw.get("text")
         if not isinstance(text, str):
             raise ValueError("TodoItem.text must be a string")
+        note = raw.get("note", "")
+        if not isinstance(note, str):
+            note = ""
         created_at = raw.get("created_at") or now_iso()
         updated_at = raw.get("updated_at") or created_at
         if not isinstance(created_at, str) or not isinstance(updated_at, str):
@@ -336,6 +341,7 @@ class TodoItem:
         return cls(
             id=item_id,
             text=text,
+            note=note,
             completed=bool(raw.get("completed", False)),
             completed_at=raw.get("completed_at") if isinstance(raw.get("completed_at"), str) else None,
             scheduled_date=scheduled_date,
@@ -539,6 +545,7 @@ class DailyCompletionRecord:
     tab_title: str
     text: str
     completed_at: str = field(default_factory=now_iso)
+    note: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -547,6 +554,7 @@ class DailyCompletionRecord:
             "tab_title": self.tab_title,
             "text": self.text,
             "completed_at": self.completed_at,
+            "note": self.note,
         }
 
     @classmethod
@@ -562,12 +570,14 @@ class DailyCompletionRecord:
         tab_id = raw.get("tab_id") if isinstance(raw.get("tab_id"), str) else ""
         tab_title = raw.get("tab_title") if isinstance(raw.get("tab_title"), str) else ""
         completed_at = raw.get("completed_at") if isinstance(raw.get("completed_at"), str) else now_iso()
+        note = raw.get("note") if isinstance(raw.get("note"), str) else ""
         return cls(
             item_id=item_id,
             tab_id=tab_id,
             tab_title=tab_title,
             text=text,
             completed_at=completed_at,
+            note=note,
         )
 
 
@@ -583,6 +593,7 @@ class DailyProgressRecord:
     unit: str = ""
     percent: int = 0
     updated_at: str = field(default_factory=now_iso)
+    note: str = ""
 
     def summary_label(self) -> str:
         if self.mode == "steps":
@@ -602,6 +613,7 @@ class DailyProgressRecord:
             "unit": self.unit,
             "percent": int(self.percent),
             "updated_at": self.updated_at,
+            "note": self.note,
         }
 
     @classmethod
@@ -620,6 +632,7 @@ class DailyProgressRecord:
         target = 100 if mode == "percent" else max(1, min(9999, int(raw.get("target", 5))))
         current = max(0, min(target, int(raw.get("current", 0))))
         percent = max(0, min(100, int(raw.get("percent", round(current * 100 / target)))))
+        note = raw.get("note") if isinstance(raw.get("note"), str) else ""
         return cls(
             item_id=item_id,
             tab_id=raw.get("tab_id") if isinstance(raw.get("tab_id"), str) else "",
@@ -631,6 +644,7 @@ class DailyProgressRecord:
             unit=raw.get("unit") if isinstance(raw.get("unit"), str) else "",
             percent=percent,
             updated_at=raw.get("updated_at") if isinstance(raw.get("updated_at"), str) else now_iso(),
+            note=note,
         )
 
 
@@ -766,6 +780,7 @@ class AppState:
                 rec.tab_id = tab.id
                 rec.tab_title = tab.title
                 rec.text = item.text
+                rec.note = item.note.strip()
                 rec.completed_at = item.completed_at or ts
                 log.updated_at = ts
                 return
@@ -776,6 +791,7 @@ class AppState:
                 tab_title=tab.title,
                 text=item.text,
                 completed_at=item.completed_at or ts,
+                note=item.note.strip(),
             )
         )
         log.updated_at = ts
@@ -806,6 +822,7 @@ class AppState:
                 rec.tab_id = tab.id
                 rec.tab_title = tab.title
                 rec.text = item.text
+                rec.note = item.note.strip()
                 rec.mode = item.progress.mode
                 rec.current = item.progress.normalized_current()
                 rec.target = item.progress.normalized_target()
@@ -826,6 +843,7 @@ class AppState:
                 unit=item.progress.unit.strip(),
                 percent=item.progress.percent(),
                 updated_at=ts,
+                note=item.note.strip(),
             )
         )
         log.updated_at = ts
@@ -845,6 +863,26 @@ class AppState:
         for rec in log.progress_updates:
             if rec.item_id == item_id:
                 rec.text = new_text
+                changed = True
+        if changed:
+            log.updated_at = now_iso(now)
+
+    def update_logged_item_note(
+        self, item_id: str, new_note: str, now: Optional[datetime] = None
+    ) -> None:
+        date_ymd = today_local_str(now)
+        log = self.daily_logs.get(date_ymd)
+        if log is None:
+            return
+        cleaned = new_note.strip()
+        changed = False
+        for rec in log.completed:
+            if rec.item_id == item_id:
+                rec.note = cleaned
+                changed = True
+        for rec in log.progress_updates:
+            if rec.item_id == item_id:
+                rec.note = cleaned
                 changed = True
         if changed:
             log.updated_at = now_iso(now)
