@@ -55,6 +55,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.5.4" date="2026-12-16">
+      <description>
+        <p>Add Ctrl+Wheel and keyboard (Ctrl++/-/0) live font/content zoom (10px–24px) synchronized with the Summary dialog, plus a top-right header close button that hides NoteAnchor directly to the system tray.</p>
+        <p xml:lang="zh_CN">新增 Ctrl + 滚轮与快捷键（Ctrl++/-/0）实时无重建缩放字号与界面内容（10px–24px，带右上角缩放浮层提示并双向同步每日/每周总结弹窗），同时在顶栏右上角新增「×」关闭按钮，点击直接收起隐藏至顶部系统托盘。</p>
+      </description>
+    </release>
     <release version="0.5.3" date="2026-12-16">
       <description>
         <p>Inline task notes displayed cleanly beneath each todo item (auto-clamped to 2 lines with expand/collapse and in-place multi-line editing), synced with daily/weekly summaries, global search, and recurring midnight rollovers.</p>

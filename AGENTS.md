@@ -40,7 +40,8 @@ src/noteanchor/
     ├── progress_dialog.py # Lazy-loaded modal for configuring percent/steps long-term progress
     ├── reminder_dialog.py # Reminder rule configuration dialog
     ├── strong_alert.py # Center-screen floating strong reminder modal (Complete / Snooze 10m / Dismiss)
-    └── tray.py         # Ubuntu top-bar system tray icon + live summary header & menu
+    ├── tray.py         # Ubuntu top-bar system tray icon + live summary header & menu
+    └── zoom.py         # Shared Ctrl+Wheel zoom accumulator & window-scoped event filter
 ```
 
 ## 3. Non-Negotiable Engineering Invariants
