@@ -13,6 +13,9 @@ VALID_TAB_TYPES = ("todo", "note")
 VALID_REPEATS = ("once", "daily", "workdays", "weekly")
 VALID_PROGRESS_MODES = ("percent", "steps")
 VALID_WINDOW_MODES = ("desktop", "pinned", "normal")
+MIN_FONT_SIZE = 10
+MAX_FONT_SIZE = 24
+DEFAULT_FONT_SIZE = 13
 VALID_COLORS = (
     "sky",
     "lavender",
@@ -468,7 +471,7 @@ class AppSettings:
     window_mode: str = "desktop"
     locked: bool = False
     opacity: float = 0.96
-    font_size: int = 13
+    font_size: int = DEFAULT_FONT_SIZE
     sound_enabled: bool = True
     active_tab_id: Optional[str] = None
     wayland_notice_dismissed: bool = False
@@ -505,8 +508,8 @@ class AppSettings:
             window_mode = "desktop"
         opacity = float(raw.get("opacity", 0.96))
         opacity = max(0.55, min(1.0, opacity))
-        font_size = int(raw.get("font_size", 13))
-        font_size = max(11, min(18, font_size))
+        font_size = int(raw.get("font_size", DEFAULT_FONT_SIZE))
+        font_size = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, font_size))
         width = max(280, min(900, int(raw.get("width", 356))))
         height = max(300, min(1200, int(raw.get("height", 480))))
         x = int(raw.get("x", 90))

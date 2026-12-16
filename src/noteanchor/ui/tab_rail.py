@@ -411,6 +411,9 @@ class TabRail(QWidget):
         return True
 
     def wheelEvent(self, event) -> None:
+        if event.modifiers() & Qt.ControlModifier:
+            event.ignore()
+            return
         if self._switch_by_wheel(event.angleDelta().y()):
             event.accept()
             return
@@ -418,6 +421,8 @@ class TabRail(QWidget):
 
     def eventFilter(self, obj, event) -> bool:
         if obj is self._scroll.viewport() and event.type() == QEvent.Wheel:
+            if event.modifiers() & Qt.ControlModifier:
+                return False
             if self._switch_by_wheel(event.angleDelta().y()):
                 return True
         return super().eventFilter(obj, event)

@@ -215,7 +215,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         elif upper == "TOGGLE":
             window.toggle_visibility()
         elif upper == "HIDE":
-            window.hide()
+            window.hide_to_tray()
         else:
             window.show_and_focus()
 

@@ -18,7 +18,7 @@ from PyQt5.QtWidgets import (
 )
 
 from noteanchor.icons import svg_icon
-from noteanchor.models import NoteTab
+from noteanchor.models import DEFAULT_FONT_SIZE, NoteTab
 from noteanchor.ui.markdown_widgets import (
     MarkdownPreviewBrowser,
     MarkdownSyntaxHighlighter,
@@ -34,7 +34,7 @@ class NoteView(QWidget):
         super().__init__(parent)
         self._loading = False
         self._palette: ThemePalette = get_palette("lavender")
-        self._font_size = 13
+        self._font_size = DEFAULT_FONT_SIZE
         self._current_tab_id: Optional[str] = None
         self._preview_tab_ids: Set[str] = set()
 
@@ -140,11 +140,22 @@ class NoteView(QWidget):
             empty_hint="暂无内容，双击此处或点击右下角「编辑」开始书写…",
         )
 
+    def set_font_size(self, font_size: int) -> None:
+        self._font_size = font_size
+        self._editor.style().unpolish(self._editor)
+        self._editor.style().polish(self._editor)
+        self._editor.document().setDefaultFont(self._editor.font())
+        if self.is_preview_mode():
+            vbar = self._preview.verticalScrollBar()
+            prev_scroll = vbar.value()
+            self._render_preview()
+            vbar.setValue(min(prev_scroll, vbar.maximum()))
+
     def render_tab(
         self,
         tab: NoteTab,
         palette: Optional[ThemePalette] = None,
-        font_size: int = 13,
+        font_size: int = DEFAULT_FONT_SIZE,
     ) -> None:
         self._debounce.stop()
         self._loading = True
@@ -154,6 +165,7 @@ class NoteView(QWidget):
                 self._palette = palette
             self._font_size = font_size
             self._highlighter.set_palette(self._palette)
+            self._editor.document().setDefaultFont(self._editor.font())
 
             if self._editor.toPlainText() != tab.content:
                 self._editor.setPlainText(tab.content)

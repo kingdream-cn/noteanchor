@@ -34,6 +34,9 @@ from noteanchor import APP_DISPLAY_NAME, __version__
 from noteanchor.autostart import is_autostart_enabled, set_autostart_enabled
 from noteanchor.icons import app_icon, svg_icon
 from noteanchor.models import (
+    DEFAULT_FONT_SIZE,
+    MAX_FONT_SIZE,
+    MIN_FONT_SIZE,
     AppState,
     NoteTab,
     ProgressConfig,
@@ -49,6 +52,11 @@ from noteanchor.ui.search_view import SearchView
 from noteanchor.ui.tab_rail import TabRail
 from noteanchor.ui.theme import PALETTE_ORDER, PALETTES, build_card_stylesheet, get_palette
 from noteanchor.ui.todo_view import TodoView
+from noteanchor.ui.zoom import (
+    CtrlWheelZoomFilter,
+    WheelZoomAccumulator,
+    format_zoom_label,
+)
 from noteanchor.window_manager import (
     WindowLayerManager,
     try_start_system_move,
@@ -170,6 +178,24 @@ class MainWindow(QWidget):
         self._update_bridge = _UpdateCheckBridge(self)
         self._update_bridge.finished.connect(self._on_update_check_finished)
 
+        # Ctrl+Wheel / keyboard font zoom state & debounced persistence
+        self._wheel_zoom_accum = WheelZoomAccumulator()
+        self._zoom_dirty = False
+        self._zoom_save_timer = QTimer(self)
+        self._zoom_save_timer.setSingleShot(True)
+        self._zoom_save_timer.setInterval(350)
+        self._zoom_save_timer.timeout.connect(self._flush_pending_zoom_save)
+
+        self._zoom_badge_timer = QTimer(self)
+        self._zoom_badge_timer.setSingleShot(True)
+        self._zoom_badge_timer.setInterval(1200)
+        self._zoom_badge_timer.timeout.connect(lambda: self._zoom_badge.hide())
+
+        self._zoom_wheel_filter = CtrlWheelZoomFilter(self, self._handle_ctrl_wheel)
+        qt_app = QApplication.instance()
+        if qt_app is not None:
+            qt_app.installEventFilter(self._zoom_wheel_filter)
+
         self.setWindowTitle(APP_DISPLAY_NAME)
         self.setWindowIcon(app_icon(64))
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
@@ -227,7 +253,7 @@ class MainWindow(QWidget):
 
         h_layout = QHBoxLayout(self._header)
         h_layout.setContentsMargins(10, 4, 6, 4)
-        h_layout.setSpacing(3)
+        h_layout.setSpacing(2)
 
         self._title_label = QLabel("", self._header)
         self._title_label.setObjectName("headerTitle")
@@ -272,6 +298,11 @@ class MainWindow(QWidget):
         self._menu_btn = self._make_header_btn("更多设置与备份")
         self._menu_btn.clicked.connect(self._on_open_settings_menu)
         h_layout.addWidget(self._menu_btn)
+
+        self._close_btn = self._make_header_btn("隐藏到顶部托盘 (Ctrl+H)")
+        self._close_btn.setObjectName("headerCloseBtn")
+        self._close_btn.clicked.connect(self.hide_to_tray)
+        h_layout.addWidget(self._close_btn)
 
         card_layout.addWidget(self._header)
 
@@ -357,23 +388,32 @@ class MainWindow(QWidget):
         self._undo_bar.hide()
         card_layout.addWidget(self._undo_bar, 0)
 
+        self._zoom_badge = QLabel("", self._card)
+        self._zoom_badge.setObjectName("zoomToastBadge")
+        self._zoom_badge.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._zoom_badge.hide()
+
         outer.addWidget(self._card, 1)
 
     def _make_header_btn(self, tooltip: str = "") -> QToolButton:
         btn = QToolButton(self._header)
         btn.setProperty("class", "headerBtn")
-        btn.setFixedSize(26, 26)
+        btn.setFixedSize(24, 24)
         btn.setCursor(Qt.PointingHandCursor)
         if tooltip:
             btn.setToolTip(tooltip)
         return btn
 
     def _setup_shortcuts(self) -> None:
-        QShortcut(QKeySequence("Ctrl+H"), self, activated=self.hide)
+        QShortcut(QKeySequence("Ctrl+H"), self, activated=self.hide_to_tray)
         QShortcut(QKeySequence("Ctrl+N"), self, activated=self.focus_quick_entry)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self.open_search)
         QShortcut(QKeySequence("Ctrl+D"), self, activated=self.open_summary)
         QShortcut(QKeySequence("Ctrl+E"), self, activated=self._on_toggle_note_preview)
+        QShortcut(QKeySequence("Ctrl+="), self, activated=lambda: self.step_font_size(1))
+        QShortcut(QKeySequence("Ctrl++"), self, activated=lambda: self.step_font_size(1))
+        QShortcut(QKeySequence("Ctrl+-"), self, activated=lambda: self.step_font_size(-1))
+        QShortcut(QKeySequence("Ctrl+0"), self, activated=self.reset_font_size)
 
     def _on_toggle_note_preview(self) -> None:
         if not self._search_open and self._current_tab().tab_type == "note":
@@ -410,6 +450,7 @@ class MainWindow(QWidget):
         self._title_label.setText(tab.title)
 
         self._card.setStyleSheet(build_card_stylesheet(palette, self._state.settings.font_size))
+        self._update_header_metrics(self._state.settings.font_size)
         self.setWindowOpacity(self._state.settings.opacity)
 
         # Header icons tinted cleanly for current light/dark palette
@@ -477,6 +518,9 @@ class MainWindow(QWidget):
         self._menu_btn.setIcon(svg_icon("menu", icon_color, 15))
         self._menu_btn.setIconSize(QSize(15, 15))
 
+        self._close_btn.setIcon(svg_icon("close", icon_color, 14))
+        self._close_btn.setIconSize(QSize(14, 14))
+
         self._notice_close_btn.setIcon(svg_icon("close", icon_color, 12))
         self._notice_close_btn.setIconSize(QSize(12, 12))
 
@@ -484,11 +528,14 @@ class MainWindow(QWidget):
             self._search_view.update_state(self._state, palette)
             self._stack.setCurrentWidget(self._search_view)
         elif tab.tab_type == "todo":
-            self._todo_view.render_tab(tab, palette)
+            self._todo_view.render_tab(tab, palette, font_size=self._state.settings.font_size)
             self._stack.setCurrentWidget(self._todo_view)
         else:
             self._note_view.render_tab(tab, palette, self._state.settings.font_size)
             self._stack.setCurrentWidget(self._note_view)
+
+        if self._zoom_badge.isVisible():
+            self._reposition_zoom_badge()
 
     def refresh_external_update(self) -> None:
         """Called by scheduler / alert manager when underlying state changes."""
@@ -560,6 +607,13 @@ class MainWindow(QWidget):
         self.raise_()
         self.activateWindow()
 
+    def hide_to_tray(self) -> None:
+        """Flush pending note/zoom/geometry state and hide window to system tray."""
+        self._note_view.flush_pending()
+        self._flush_pending_zoom_save()
+        self._persist_geometry()
+        self.hide()
+
     def toggle_visibility(self) -> None:
         if self.isVisible():
             if self._state.settings.window_mode == "desktop" and self._window_mgr.supports_desktop_anchor:
@@ -568,7 +622,7 @@ class MainWindow(QWidget):
                 self.raise_()
                 self.activateWindow()
             else:
-                self.hide()
+                self.hide_to_tray()
         else:
             self.show()
             self._restore_geometry()
@@ -653,6 +707,7 @@ class MainWindow(QWidget):
             save_state=self._save,
             current_tab_id=cur_todo_id,
             current_tab_title=cur_todo_title,
+            on_font_size_changed=self._on_summary_font_size_changed,
             parent=None,
         )
         dlg.destroyed.connect(lambda: setattr(self, "_summary_dialog", None))
@@ -1119,13 +1174,24 @@ class MainWindow(QWidget):
         menu.addAction(op_action)
 
         # Font size submenu
-        font_menu = menu.addMenu("字体大小")
-        for sz in (11, 12, 13, 14, 15, 16):
-            label = f"{sz}px（默认）" if sz == 13 else f"{sz}px"
+        cur_font = self._state.settings.font_size
+        font_menu = menu.addMenu(f"字体大小（{cur_font}px）")
+        preset_sizes = sorted(
+            {10, 11, 12, DEFAULT_FONT_SIZE, 14, 15, 16, 18, 20, 22, MAX_FONT_SIZE, cur_font}
+        )
+        for sz in preset_sizes:
+            label = f"{sz}px（默认）" if sz == DEFAULT_FONT_SIZE else f"{sz}px"
             act = QAction(label, font_menu, checkable=True)
-            act.setChecked(self._state.settings.font_size == sz)
+            act.setChecked(cur_font == sz)
             act.triggered.connect(lambda _c=False, s=sz: self._set_font_size(s))
             font_menu.addAction(act)
+        font_menu.addSeparator()
+        act_zoom_in = font_menu.addAction("放大字号 (Ctrl+滚轮 / Ctrl++)")
+        act_zoom_in.triggered.connect(lambda: self.step_font_size(1))
+        act_zoom_out = font_menu.addAction("缩小字号 (Ctrl+滚轮 / Ctrl+-)")
+        act_zoom_out.triggered.connect(lambda: self.step_font_size(-1))
+        act_zoom_reset = font_menu.addAction(f"恢复默认 {DEFAULT_FONT_SIZE}px (Ctrl+0)")
+        act_zoom_reset.triggered.connect(self.reset_font_size)
 
         menu.addSeparator()
 
@@ -1198,7 +1264,7 @@ class MainWindow(QWidget):
         menu.addSeparator()
 
         act_hide = menu.addAction("隐藏到顶部托盘 (Ctrl+H)")
-        act_hide.triggered.connect(self.hide)
+        act_hide.triggered.connect(self.hide_to_tray)
         act_quit = menu.addAction(f"退出 {APP_DISPLAY_NAME}")
         act_quit.triggered.connect(self.quit_requested.emit)
 
@@ -1206,10 +1272,105 @@ class MainWindow(QWidget):
         # Ensure opacity changes made via keyboard/click are persisted
         self._storage.save(self._state)
 
+    def _update_header_metrics(self, font_size: int) -> None:
+        header_font = min(18, font_size + 1)
+        self._header.setFixedHeight(max(38, header_font + 22))
+
+    def _reposition_zoom_badge(self) -> None:
+        if not self._zoom_badge.isVisible():
+            return
+        self._zoom_badge.adjustSize()
+        x = max(8, self._card.width() - self._zoom_badge.width() - 10)
+        y = self._header.height() + 8
+        self._zoom_badge.move(x, y)
+        self._zoom_badge.raise_()
+
+    def _show_zoom_badge(self, font_size: int) -> None:
+        self._zoom_badge.setText(format_zoom_label(font_size))
+        self._zoom_badge.adjustSize()
+        self._zoom_badge.show()
+        self._reposition_zoom_badge()
+        self._zoom_badge_timer.start()
+
+    def _apply_font_size_ui(self) -> None:
+        font_size = self._state.settings.font_size
+        palette = get_palette(self._current_tab().color)
+        self._card.setStyleSheet(build_card_stylesheet(palette, font_size))
+        self._update_header_metrics(font_size)
+        self._todo_view.set_font_size(font_size)
+        self._note_view.set_font_size(font_size)
+        if self._zoom_badge.isVisible():
+            self._reposition_zoom_badge()
+        if self._summary_dialog is not None:
+            try:
+                self._summary_dialog.set_font_size(font_size, notify=False)
+            except RuntimeError:
+                self._summary_dialog = None
+
+    def _flush_pending_zoom_save(self) -> None:
+        self._zoom_save_timer.stop()
+        if self._zoom_dirty:
+            self._zoom_dirty = False
+            self._save()
+
+    def set_font_size(
+        self,
+        size: int,
+        *,
+        show_indicator: bool = False,
+        immediate_save: bool = True,
+    ) -> bool:
+        clamped = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, int(size)))
+        changed = clamped != self._state.settings.font_size
+        if changed:
+            self._state.settings.font_size = clamped
+            self._apply_font_size_ui()
+            if immediate_save:
+                self._zoom_save_timer.stop()
+                self._zoom_dirty = False
+                self._save()
+            else:
+                self._zoom_dirty = True
+                self._zoom_save_timer.start()
+        elif immediate_save and self._zoom_dirty:
+            self._flush_pending_zoom_save()
+        if show_indicator:
+            self._show_zoom_badge(clamped)
+        return changed
+
+    def step_font_size(self, delta: int) -> bool:
+        return self.set_font_size(
+            self._state.settings.font_size + int(delta),
+            show_indicator=True,
+            immediate_save=False,
+        )
+
+    def reset_font_size(self) -> bool:
+        return self.set_font_size(
+            DEFAULT_FONT_SIZE,
+            show_indicator=True,
+            immediate_save=True,
+        )
+
+    def _on_summary_font_size_changed(self, size: int) -> None:
+        self.set_font_size(size, show_indicator=False, immediate_save=False)
+
+    def _handle_ctrl_wheel(self, event) -> bool:
+        if not (event.modifiers() & Qt.ControlModifier):
+            return False
+        steps = self._wheel_zoom_accum.feed(event)
+        if steps != 0:
+            self.step_font_size(steps)
+        else:
+            raw_delta = event.angleDelta().y() or event.pixelDelta().y()
+            cur = self._state.settings.font_size
+            if (raw_delta > 0 and cur >= MAX_FONT_SIZE) or (raw_delta < 0 and cur <= MIN_FONT_SIZE):
+                self._show_zoom_badge(cur)
+        event.accept()
+        return True
+
     def _set_font_size(self, size: int) -> None:
-        self._state.settings.font_size = size
-        self._save()
-        self._refresh_all()
+        self.set_font_size(size, show_indicator=True, immediate_save=True)
 
     def set_autostart(self, enabled: bool) -> None:
         set_autostart_enabled(enabled)
@@ -1505,8 +1666,15 @@ class MainWindow(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        if self._zoom_badge.isVisible():
+            self._reposition_zoom_badge()
         if self._geo_ready and self.isVisible() and not self._dragging and not self._resize_edges:
             self._geo_timer.start()
+
+    def wheelEvent(self, event) -> None:
+        if (event.modifiers() & Qt.ControlModifier) and self._handle_ctrl_wheel(event):
+            return
+        super().wheelEvent(event)
 
     def leaveEvent(self, event) -> None:
         if not self._resize_edges:
@@ -1515,6 +1683,9 @@ class MainWindow(QWidget):
 
     def prepare_quit(self) -> None:
         self._force_quit = True
+        qt_app = QApplication.instance()
+        if qt_app is not None and self._zoom_wheel_filter is not None:
+            qt_app.removeEventFilter(self._zoom_wheel_filter)
         if self._update_dialog is not None:
             try:
                 self._update_dialog.close()
@@ -1528,6 +1699,7 @@ class MainWindow(QWidget):
                 pass
             self._summary_dialog = None
         self._note_view.flush_pending()
+        self._flush_pending_zoom_save()
         self._persist_geometry()
         self._storage.save(self._state)
 
@@ -1536,7 +1708,5 @@ class MainWindow(QWidget):
             event.accept()
             return
         # Closing window hides to system tray so daily reminders stay alive.
-        self._note_view.flush_pending()
-        self._persist_geometry()
         event.ignore()
-        self.hide()
+        self.hide_to_tray()

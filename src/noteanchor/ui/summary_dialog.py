@@ -30,6 +30,9 @@ from PyQt5.QtWidgets import (
 from noteanchor.icons import app_icon, svg_icon
 from noteanchor.markdown_render import MarkdownThemeColors
 from noteanchor.models import (
+    DEFAULT_FONT_SIZE,
+    MAX_FONT_SIZE,
+    MIN_FONT_SIZE,
     AppState,
     DailyCompletionRecord,
     local_now,
@@ -48,6 +51,7 @@ from noteanchor.ui.markdown_widgets import (
     MarkdownPreviewBrowser,
     MarkdownSyntaxHighlighter,
 )
+from noteanchor.ui.zoom import CtrlWheelZoomFilter, WheelZoomAccumulator
 
 
 class SummaryDialog(QDialog):
@@ -59,6 +63,7 @@ class SummaryDialog(QDialog):
         save_state: Callable[[], None],
         current_tab_id: Optional[str] = None,
         current_tab_title: str = "",
+        on_font_size_changed: Optional[Callable[[int], None]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -66,6 +71,14 @@ class SummaryDialog(QDialog):
         self._save_state = save_state
         self._current_tab_id = current_tab_id
         self._current_tab_title = current_tab_title
+        self._on_font_size_changed = on_font_size_changed
+
+        try:
+            init_fs = int(self._get_state().settings.font_size)
+        except Exception:
+            init_fs = DEFAULT_FONT_SIZE
+        self._font_size = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, init_fs))
+        self._wheel_zoom_accum = WheelZoomAccumulator()
 
         self._period_mode = "daily"  # "daily" or "weekly"
         self._format_mode = "markdown"  # "markdown" or "plain"
@@ -103,7 +116,18 @@ class SummaryDialog(QDialog):
 
         self._build_ui()
         self._apply_styles()
+        self._editor.document().setDefaultFont(self._editor.font())
+
+        self._zoom_wheel_filter = CtrlWheelZoomFilter(self, self._handle_ctrl_wheel)
+        qt_app = QApplication.instance()
+        if qt_app is not None:
+            qt_app.installEventFilter(self._zoom_wheel_filter)
+
         QShortcut(QKeySequence("Ctrl+E"), self, activated=self.toggle_preview_mode)
+        QShortcut(QKeySequence("Ctrl+="), self, activated=lambda: self.step_font_size(1))
+        QShortcut(QKeySequence("Ctrl++"), self, activated=lambda: self.step_font_size(1))
+        QShortcut(QKeySequence("Ctrl+-"), self, activated=lambda: self.step_font_size(-1))
+        QShortcut(QKeySequence("Ctrl+0"), self, activated=self.reset_font_size)
         self._load_view()
 
     def _build_ui(self) -> None:
@@ -375,7 +399,7 @@ class SummaryDialog(QDialog):
                 border: 1px solid #CBD5E1;
                 border-radius: 10px;
                 padding: 12px;
-                font-size: 13px;
+                font-size: __FONT_SIZE__px;
                 selection-background-color: #4F7DF3;
                 selection-color: #FFFFFF;
             }
@@ -388,7 +412,7 @@ class SummaryDialog(QDialog):
                 border: 1px solid #CBD5E1;
                 border-radius: 10px;
                 padding: 12px;
-                font-size: 13px;
+                font-size: __FONT_SIZE__px;
                 selection-background-color: #4F7DF3;
                 selection-color: #FFFFFF;
             }
@@ -446,7 +470,7 @@ class SummaryDialog(QDialog):
             QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
                 background: transparent;
             }
-            """
+            """.replace("__FONT_SIZE__", str(self._font_size))
         )
 
     def is_preview_mode(self) -> bool:
@@ -484,12 +508,50 @@ class SummaryDialog(QDialog):
         self._preview_btn.blockSignals(False)
 
     def _refresh_preview(self) -> None:
+        vbar = self._preview.verticalScrollBar()
+        prev_scroll = vbar.value()
         self._preview.render_markdown(
             self._editor.toPlainText(),
             self._md_colors,
-            font_size=13,
+            font_size=self._font_size,
             empty_hint="当前总结草稿为空，双击此处或点击「编辑」开始书写…",
         )
+        vbar.setValue(min(prev_scroll, vbar.maximum()))
+
+    def set_font_size(self, size: int, *, notify: bool = True) -> bool:
+        clamped = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, int(size)))
+        if clamped == self._font_size:
+            return False
+        self._font_size = clamped
+        self._apply_styles()
+        self._editor.style().unpolish(self._editor)
+        self._editor.style().polish(self._editor)
+        self._editor.document().setDefaultFont(self._editor.font())
+        if self.is_preview_mode():
+            self._refresh_preview()
+        if notify and self._on_font_size_changed is not None:
+            self._on_font_size_changed(clamped)
+        return True
+
+    def step_font_size(self, delta: int) -> bool:
+        return self.set_font_size(self._font_size + int(delta), notify=True)
+
+    def reset_font_size(self) -> bool:
+        return self.set_font_size(DEFAULT_FONT_SIZE, notify=True)
+
+    def _handle_ctrl_wheel(self, event) -> bool:
+        if not (event.modifiers() & Qt.ControlModifier):
+            return False
+        steps = self._wheel_zoom_accum.feed(event)
+        if steps != 0:
+            self.step_font_size(steps)
+        event.accept()
+        return True
+
+    def wheelEvent(self, event) -> None:
+        if (event.modifiers() & Qt.ControlModifier) and self._handle_ctrl_wheel(event):
+            return
+        super().wheelEvent(event)
 
     def _scope_tab_id(self) -> Optional[str]:
         val = self._scope_combo.currentData()
@@ -718,5 +780,8 @@ class SummaryDialog(QDialog):
             QMessageBox.warning(self, "导出失败", f"无法写入文件：\n{exc}")
 
     def closeEvent(self, event) -> None:
+        qt_app = QApplication.instance()
+        if qt_app is not None and self._zoom_wheel_filter is not None:
+            qt_app.removeEventFilter(self._zoom_wheel_filter)
         self._flush_pending_save()
         super().closeEvent(event)

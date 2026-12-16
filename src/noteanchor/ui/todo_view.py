@@ -25,6 +25,7 @@ from PyQt5.QtWidgets import (
 
 from noteanchor.icons import svg_icon
 from noteanchor.models import (
+    DEFAULT_FONT_SIZE,
     NoteTab,
     ProgressConfig,
     TodoItem,
@@ -196,6 +197,7 @@ class TodoRowWidget(QFrame):
         parent: Optional[QWidget] = None,
         *,
         note_expanded: bool = False,
+        font_size: int = DEFAULT_FONT_SIZE,
     ) -> None:
         super().__init__(parent)
         self.item_id = item.id
@@ -204,11 +206,14 @@ class TodoRowWidget(QFrame):
         self._item = item
         self._palette = palette
         self._note_expanded = note_expanded
+        self._font_size = font_size
         self._press_global: Optional[QPoint] = None
         self._press_local: Optional[QPoint] = None
         self._note_press_global: Optional[QPoint] = None
         self._note_cancelling = False
         self._title_jumping_to_note = False
+        self._minus_btn: Optional[QToolButton] = None
+        self._plus_btn: Optional[QToolButton] = None
 
         self.setProperty("class", "todoRow")
         self.setObjectName("todoRow")
@@ -333,6 +338,7 @@ class TodoRowWidget(QFrame):
         sub_layout = QVBoxLayout(self._sub_body)
         sub_layout.setContentsMargins(41, 3, 2, 1)
         sub_layout.setSpacing(3)
+        self._sub_layout = sub_layout
 
         # Optional Plan A muted note subtext below title (max 2 lines + expand/collapse)
         self._note_display_box = QWidget(self._sub_body)
@@ -457,6 +463,7 @@ class TodoRowWidget(QFrame):
             minus_btn.setToolTip(f"减少进度 (-{step_delta}{unit_hint})")
             minus_btn.clicked.connect(lambda: self.progress_stepped.emit(self.item_id, -1))
             prog_row.addWidget(minus_btn, 0)
+            self._minus_btn = minus_btn
 
             plus_btn = QToolButton(self._sub_body)
             plus_btn.setProperty("class", "progressStepBtn")
@@ -466,6 +473,7 @@ class TodoRowWidget(QFrame):
             plus_btn.setToolTip(f"推进进度 (+{step_delta}{unit_hint})")
             plus_btn.clicked.connect(lambda: self.progress_stepped.emit(self.item_id, 1))
             prog_row.addWidget(plus_btn, 0)
+            self._plus_btn = plus_btn
 
             sub_layout.addLayout(prog_row)
 
@@ -509,6 +517,24 @@ class TodoRowWidget(QFrame):
         self._has_non_note_sub = bool(item.progress.enabled or badge_text or show_tomorrow_pill)
         self._sub_body.setVisible(bool(note_text) or self._has_non_note_sub)
         root.addWidget(self._sub_body)
+        self.apply_font_metrics(font_size)
+
+    def apply_font_metrics(self, font_size: int) -> None:
+        self._font_size = font_size
+        chk_sz = max(20, min(26, font_size + 6))
+        self._check_btn.setFixedSize(chk_sz, chk_sz)
+        self._apply_checkbox_style()
+        self._sub_layout.setContentsMargins(21 + chk_sz, 3, 2, 1)
+        self._note_editor.setFixedHeight(max(62, int(font_size * 4.8)))
+        if self._note_edit_box.isVisible():
+            self._note_editor.style().unpolish(self._note_editor)
+            self._note_editor.style().polish(self._note_editor)
+            self._note_editor.document().setDefaultFont(self._note_editor.font())
+        step_sz = max(18, font_size + 4)
+        if self._minus_btn is not None:
+            self._minus_btn.setFixedSize(step_sz, step_sz)
+        if self._plus_btn is not None:
+            self._plus_btn.setFixedSize(step_sz, step_sz)
 
     def _open_context_menu(self, pos: QPoint) -> None:
         menu = QMenu(self)
@@ -570,26 +596,30 @@ class TodoRowWidget(QFrame):
 
     def _apply_checkbox_style(self) -> None:
         p = self._palette
+        chk_sz = max(20, min(26, self._font_size + 6))
+        radius = chk_sz // 2
+        icon_sz = max(12, chk_sz - 8)
         if self._item.completed:
-            self._check_btn.setIcon(svg_icon("check", "#FFFFFF", 12))
-            self._check_btn.setIconSize(QSize(12, 12))
+            self._check_btn.setIcon(svg_icon("check", "#FFFFFF", icon_sz))
+            self._check_btn.setIconSize(QSize(icon_sz, icon_sz))
             self._check_btn.setStyleSheet(
                 f"""
                 QToolButton {{
                     background-color: {p.accent};
                     border: 1.5px solid {p.accent};
-                    border-radius: 10px;
+                    border-radius: {radius}px;
                 }}
                 """
             )
         else:
-            self._check_btn.setIcon(svg_icon("check", "transparent", 12))
+            self._check_btn.setIcon(svg_icon("check", "transparent", icon_sz))
+            self._check_btn.setIconSize(QSize(icon_sz, icon_sz))
             self._check_btn.setStyleSheet(
                 f"""
                 QToolButton {{
                     background-color: {p.input_bg};
                     border: 1.5px solid {p.muted};
-                    border-radius: 10px;
+                    border-radius: {radius}px;
                 }}
                 QToolButton:hover {{
                     border-color: {p.accent};
@@ -1055,6 +1085,7 @@ class TodoView(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._palette = get_palette("sky")
+        self._font_size = DEFAULT_FONT_SIZE
         self._tomorrow_expanded = True
         self._last_tab: Optional[NoteTab] = None
         self._target_scheduled_date: Optional[str] = None
@@ -1143,6 +1174,21 @@ class TodoView(QWidget):
         footer_layout.addWidget(self._clear_btn, 0)
 
         layout.addWidget(footer)
+        self._apply_control_metrics()
+
+    def _apply_control_metrics(self) -> None:
+        ctrl_h = max(32, self._font_size + 18)
+        self._day_toggle.setFixedHeight(ctrl_h)
+        self._cal_btn.setFixedSize(max(30, ctrl_h - 2), ctrl_h)
+        self._add_btn.setFixedSize(ctrl_h, ctrl_h)
+
+    def set_font_size(self, font_size: int) -> None:
+        self._font_size = font_size
+        self._apply_control_metrics()
+        for i in range(self._list_layout.count()):
+            w = self._list_layout.itemAt(i).widget()
+            if isinstance(w, TodoRowWidget):
+                w.apply_font_metrics(font_size)
 
     def focus_input(self) -> None:
         self._input.setFocus()
@@ -1280,9 +1326,17 @@ class TodoView(QWidget):
     def _on_inline_editor_opened(self, row: TodoRowWidget) -> None:
         QTimer.singleShot(0, lambda r=row: self._scroll.ensureWidgetVisible(r, 0, 24))
 
-    def render_tab(self, tab: NoteTab, palette: ThemePalette) -> None:
+    def render_tab(
+        self,
+        tab: NoteTab,
+        palette: ThemePalette,
+        font_size: Optional[int] = None,
+    ) -> None:
         self._last_tab = tab
         self._palette = palette
+        if font_size is not None:
+            self._font_size = font_size
+        self._apply_control_metrics()
         self._sync_day_controls()
         self._list_widget.cancel_drag()
         self._list_widget.set_accent(palette.accent)
@@ -1367,6 +1421,7 @@ class TodoView(QWidget):
             group_key,
             self._list_widget,
             note_expanded=(item.id in self._expanded_note_ids),
+            font_size=self._font_size,
         )
         row.toggled.connect(self.item_toggled.emit)
         row.edited.connect(self.item_edited.emit)

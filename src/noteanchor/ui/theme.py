@@ -157,7 +157,11 @@ def get_palette(color_key: str) -> ThemePalette:
 
 
 def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
-    small_font = max(10, font_size - 2)
+    small_font = max(9, font_size - 2)
+    tiny_font = max(9, small_font - 1)
+    header_font = min(18, font_size + 1)
+    zoom_badge_bg = "rgba(51, 65, 85, 0.94)" if p.is_dark else "rgba(30, 41, 59, 0.88)"
+    zoom_badge_border = f"1px solid {p.border}" if p.is_dark else "none"
     return f"""
     QFrame#cardContainer {{
         background-color: {p.body_bg};
@@ -175,7 +179,7 @@ def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
     }}
     QLabel#headerTitle {{
         color: {p.text};
-        font-size: {font_size + 1}px;
+        font-size: {header_font}px;
         font-weight: 600;
         padding: 2px 4px;
         background: transparent;
@@ -185,7 +189,7 @@ def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
         background-color: {p.input_bg};
         border: 1px solid {p.accent};
         border-radius: 5px;
-        font-size: {font_size + 1}px;
+        font-size: {header_font}px;
         font-weight: 600;
         padding: 1px 6px;
     }}
@@ -193,7 +197,7 @@ def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
         background: transparent;
         border: none;
         border-radius: 6px;
-        padding: 4px;
+        padding: 3px;
     }}
     QToolButton.headerBtn:hover {{
         background-color: {p.hover_bg};
@@ -427,7 +431,7 @@ def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
         color: {p.accent};
         border: none;
         padding: 0px 4px;
-        font-size: {max(10, small_font - 1)}px;
+        font-size: {tiny_font}px;
         font-weight: 600;
         text-align: left;
     }}
@@ -446,7 +450,7 @@ def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
     }}
     QLabel.noteEditHint {{
         color: {p.muted};
-        font-size: {max(10, small_font - 1)}px;
+        font-size: {tiny_font}px;
         background: transparent;
     }}
     QPushButton.noteEditCancelBtn {{
@@ -455,7 +459,7 @@ def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
         border: 1px solid {p.border};
         border-radius: 5px;
         padding: 2px 7px;
-        font-size: {max(10, small_font - 1)}px;
+        font-size: {tiny_font}px;
     }}
     QPushButton.noteEditCancelBtn:hover {{
         border-color: {p.accent};
@@ -467,7 +471,7 @@ def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
         border: none;
         border-radius: 5px;
         padding: 2px 8px;
-        font-size: {max(10, small_font - 1)}px;
+        font-size: {tiny_font}px;
         font-weight: 600;
     }}
     QPushButton.noteEditSaveBtn:hover {{
@@ -565,6 +569,15 @@ def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
     }}
     QToolButton#undoCloseBtn:hover {{
         background-color: rgba(255, 255, 255, 0.14);
+    }}
+    QLabel#zoomToastBadge {{
+        background-color: {zoom_badge_bg};
+        color: #F8FAFC;
+        border: {zoom_badge_border};
+        border-radius: 10px;
+        padding: 3px 10px;
+        font-size: 11px;
+        font-weight: 600;
     }}
     QPushButton.filterChip {{
         background-color: {p.input_bg};
