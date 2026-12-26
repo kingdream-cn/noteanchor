@@ -55,6 +55,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.5.5" date="2026-12-26">
+      <description>
+        <p>Add a native minimalist pure-white tab palette, global custom image skins with auto light/dark detection and readability veil slider, and lightweight task priorities (urgent/important/normal) synced with search, summaries, and midnight rollover.</p>
+        <p xml:lang="zh_CN">新增「原生纯白」素雅配色（支持一键应用到全部标签）、全局自定义图片皮肤（自动识别明暗文字、可调遮罩浓度与一键恢复纯色，单张缓存超低内存），以及轻量「紧急 / 重要 / 普通」任务优先级标识（左彩条、可点击切换标签、搜索与总结联动）。</p>
+      </description>
+    </release>
     <release version="0.5.4" date="2026-12-16">
       <description>
         <p>Add Ctrl+Wheel and keyboard (Ctrl++/-/0) live font/content zoom (10px–24px) synchronized with the Summary dialog, plus a top-right header close button that hides NoteAnchor directly to the system tray.</p>

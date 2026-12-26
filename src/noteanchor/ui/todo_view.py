@@ -27,8 +27,10 @@ from noteanchor.icons import svg_icon
 from noteanchor.models import (
     DEFAULT_FONT_SIZE,
     NoteTab,
+    PRIORITY_LABELS,
     ProgressConfig,
     TodoItem,
+    VALID_PRIORITIES,
     format_scheduled_badge,
     format_scheduled_short,
     local_now,
@@ -180,6 +182,7 @@ class TodoRowWidget(QFrame):
     note_expand_toggled = pyqtSignal(str)
     note_edit_after_title_requested = pyqtSignal(str)
     inline_editor_opened = pyqtSignal(object)
+    priority_changed = pyqtSignal(str, str)  # item_id, priority
     reminder_clicked = pyqtSignal(str)
     progress_clicked = pyqtSignal(str)
     progress_stepped = pyqtSignal(str, int)  # item_id, direction (-1 or +1)
@@ -217,6 +220,9 @@ class TodoRowWidget(QFrame):
 
         self.setProperty("class", "todoRow")
         self.setObjectName("todoRow")
+        prio_key = item.priority if item.priority in VALID_PRIORITIES else "normal"
+        self.setProperty("priority", prio_key)
+        self.setProperty("completed", "true" if item.completed else "false")
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._open_context_menu)
 
@@ -477,13 +483,32 @@ class TodoRowWidget(QFrame):
 
             sub_layout.addLayout(prog_row)
 
-        # Badges row (tomorrow tag and/or reminder badge)
+        # Badges row (priority pill, tomorrow tag, and/or reminder badge)
         badge_text, overdue = self._build_badge(item)
         show_tomorrow_pill = group_key == "tomorrow"
-        if badge_text or show_tomorrow_pill:
+        show_priority_pill = prio_key in ("urgent", "important")
+        if show_priority_pill or badge_text or show_tomorrow_pill:
             badges_row = QHBoxLayout()
             badges_row.setContentsMargins(0, 0, 0, 0)
             badges_row.setSpacing(5)
+
+            if show_priority_pill:
+                next_prio = "important" if prio_key == "urgent" else "normal"
+                prio_btn = QPushButton(PRIORITY_LABELS[prio_key], self._sub_body)
+                prio_btn.setCursor(Qt.PointingHandCursor)
+                prio_btn.setProperty(
+                    "class",
+                    "priorityBadgeUrgent" if prio_key == "urgent" else "priorityBadgeImportant",
+                )
+                prio_btn.setProperty("completed", "true" if item.completed else "false")
+                prio_btn.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+                prio_btn.setToolTip(
+                    f"优先级：{PRIORITY_LABELS[prio_key]}（点击切换为「{PRIORITY_LABELS[next_prio]}」）"
+                )
+                prio_btn.clicked.connect(
+                    lambda _c=False, np=next_prio: self.priority_changed.emit(self.item_id, np)
+                )
+                badges_row.addWidget(prio_btn, 0, Qt.AlignLeft)
 
             if show_tomorrow_pill:
                 today_ymd = today_local_str()
@@ -514,7 +539,9 @@ class TodoRowWidget(QFrame):
             badges_row.addStretch(1)
             sub_layout.addLayout(badges_row)
 
-        self._has_non_note_sub = bool(item.progress.enabled or badge_text or show_tomorrow_pill)
+        self._has_non_note_sub = bool(
+            item.progress.enabled or show_priority_pill or badge_text or show_tomorrow_pill
+        )
         self._sub_body.setVisible(bool(note_text) or self._has_non_note_sub)
         root.addWidget(self._sub_body)
         self.apply_font_metrics(font_size)
@@ -546,6 +573,17 @@ class TodoRowWidget(QFrame):
         act_clear_note = (
             menu.addAction("清空备注") if has_note else None
         )
+        prio_menu = menu.addMenu("设置优先级")
+        cur_prio = self._item.priority if self._item.priority in VALID_PRIORITIES else "normal"
+        prio_labels_menu = (
+            ("urgent", "紧急（红标）"),
+            ("important", "重要（黄标）"),
+            ("normal", "普通（默认）"),
+        )
+        prio_actions = {}
+        for p_key, p_lbl in prio_labels_menu:
+            mark = "● " if p_key == cur_prio else "○ "
+            prio_actions[prio_menu.addAction(f"{mark}{p_lbl}")] = p_key
         menu.addSeparator()
 
         act_move_day = None
@@ -581,6 +619,8 @@ class TodoRowWidget(QFrame):
             self.start_note_editing()
         elif act_clear_note is not None and chosen == act_clear_note:
             self.note_edited.emit(self.item_id, "")
+        elif chosen in prio_actions:
+            self.priority_changed.emit(self.item_id, prio_actions[chosen])
         elif act_move_day is not None and chosen == act_move_day:
             self.move_day_requested.emit(self.item_id, self.group_key == "today")
         elif act_pick_date is not None and chosen == act_pick_date:
@@ -1068,10 +1108,11 @@ class _SortableListContainer(QWidget):
 class TodoView(QWidget):
     """Interactive todo list with Today/Tomorrow/Calendar quick-add, future section, and progress bars."""
 
-    item_added = pyqtSignal(str, object)  # text, scheduled_date (None or "YYYY-MM-DD")
+    item_added = pyqtSignal(str, object, str)  # text, scheduled_date, priority
     item_toggled = pyqtSignal(str, bool)
     item_edited = pyqtSignal(str, str)
     item_note_edited = pyqtSignal(str, str)
+    item_priority_changed = pyqtSignal(str, str)
     item_reminder_requested = pyqtSignal(str)
     item_progress_requested = pyqtSignal(str)
     item_progress_stepped = pyqtSignal(str, int)
@@ -1089,6 +1130,7 @@ class TodoView(QWidget):
         self._tomorrow_expanded = True
         self._last_tab: Optional[NoteTab] = None
         self._target_scheduled_date: Optional[str] = None
+        self._target_priority: str = "normal"
         self._calendar_popup = None
         self._expanded_note_ids: Set[str] = set()
         self._pending_note_edit_item_id: Optional[str] = None
@@ -1107,6 +1149,13 @@ class TodoView(QWidget):
         self._input.setPlaceholderText("输入今日待办，按 Enter 添加...")
         self._input.returnPressed.connect(self._on_add)
         input_row.addWidget(self._input, 1)
+
+        self._priority_btn = QPushButton("普", self)
+        self._priority_btn.setObjectName("priorityTargetBtn")
+        self._priority_btn.setFixedHeight(32)
+        self._priority_btn.setCursor(Qt.PointingHandCursor)
+        self._priority_btn.clicked.connect(self._on_cycle_target_priority)
+        input_row.addWidget(self._priority_btn, 0)
 
         self._day_toggle = QPushButton("今日", self)
         self._day_toggle.setObjectName("dayTargetToggle")
@@ -1136,6 +1185,7 @@ class TodoView(QWidget):
         input_row.addWidget(self._add_btn)
         layout.addLayout(input_row)
         self._sync_day_controls()
+        self._sync_priority_btn()
 
         # Scroll area for sortable rows
         self._scroll = QScrollArea(self)
@@ -1143,6 +1193,7 @@ class TodoView(QWidget):
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setFrameShape(QFrame.NoFrame)
+        self._scroll.viewport().setAutoFillBackground(False)
 
         self._list_widget = _SortableListContainer(self._scroll)
         self._list_widget.setObjectName("todoListContent")
@@ -1178,9 +1229,43 @@ class TodoView(QWidget):
 
     def _apply_control_metrics(self) -> None:
         ctrl_h = max(32, self._font_size + 18)
+        self._priority_btn.setFixedSize(max(28, ctrl_h - 4), ctrl_h)
         self._day_toggle.setFixedHeight(ctrl_h)
         self._cal_btn.setFixedSize(max(30, ctrl_h - 2), ctrl_h)
         self._add_btn.setFixedSize(ctrl_h, ctrl_h)
+
+    def _on_cycle_target_priority(self) -> None:
+        order = ("normal", "important", "urgent")
+        idx = order.index(self._target_priority) if self._target_priority in order else 0
+        self._target_priority = order[(idx + 1) % len(order)]
+        self._sync_priority_btn()
+        self._input.setFocus()
+
+    def repolish_controls(self) -> None:
+        """Force Qt5 QStyleSheetStyle to refresh cached palettes on persistent controls."""
+        for widget in (
+            self._input,
+            self._priority_btn,
+            self._day_toggle,
+            self._cal_btn,
+            self._add_btn,
+            self._status_label,
+            self._clear_btn,
+        ):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+            widget.update()
+
+    def _sync_priority_btn(self) -> None:
+        short_map = {"normal": "普", "important": "重", "urgent": "急"}
+        p = self._target_priority if self._target_priority in VALID_PRIORITIES else "normal"
+        self._priority_btn.setText(short_map[p])
+        self._priority_btn.setProperty("priority", p)
+        self._priority_btn.setToolTip(
+            f"新任务优先级：{PRIORITY_LABELS[p]}（点击切换：普通 → 重要 → 紧急）"
+        )
+        self._priority_btn.style().unpolish(self._priority_btn)
+        self._priority_btn.style().polish(self._priority_btn)
 
     def set_font_size(self, font_size: int) -> None:
         self._font_size = font_size
@@ -1302,7 +1387,10 @@ class TodoView(QWidget):
         )
         if target is not None:
             self._tomorrow_expanded = True
-        self.item_added.emit(text, target)
+        prio = self._target_priority
+        self._target_priority = "normal"
+        self._sync_priority_btn()
+        self.item_added.emit(text, target, prio)
 
     def _toggle_tomorrow_section(self) -> None:
         self._tomorrow_expanded = not self._tomorrow_expanded
@@ -1400,7 +1488,19 @@ class TodoView(QWidget):
                     rebuilt_rows[item.id] = self._add_row(item, palette, "completed")
 
         clearable = sum(1 for it in completed if not it.reminder.is_recurring())
-        parts = [f"待完成 {len(today_pending)} 项"]
+        urgent_cnt = sum(1 for it in today_pending if it.priority == "urgent")
+        important_cnt = sum(1 for it in today_pending if it.priority == "important")
+        prio_bits = []
+        if urgent_cnt:
+            prio_bits.append(f"{urgent_cnt} 紧急")
+        if important_cnt:
+            prio_bits.append(f"{important_cnt} 重要")
+        pending_str = (
+            f"待完成 {len(today_pending)} 项（{' · '.join(prio_bits)}）"
+            if prio_bits
+            else f"待完成 {len(today_pending)} 项"
+        )
+        parts = [pending_str]
         if tomorrow_items:
             parts.append(
                 f"后续 {len(tomorrow_items)} 项" if has_later_future else f"明日 {len(tomorrow_items)} 项"
@@ -1429,6 +1529,7 @@ class TodoView(QWidget):
         row.note_expand_toggled.connect(self._toggle_note_expanded)
         row.note_edit_after_title_requested.connect(self._queue_note_edit_after_title)
         row.inline_editor_opened.connect(self._on_inline_editor_opened)
+        row.priority_changed.connect(self.item_priority_changed.emit)
         row.reminder_clicked.connect(self.item_reminder_requested.emit)
         row.progress_clicked.connect(self.item_progress_requested.emit)
         row.progress_stepped.connect(self.item_progress_stepped.emit)

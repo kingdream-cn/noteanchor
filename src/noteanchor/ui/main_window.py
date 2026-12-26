@@ -5,10 +5,10 @@ from __future__ import annotations
 from datetime import timedelta
 from pathlib import Path
 import threading
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, List, Optional, Tuple
 
-from PyQt5.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QKeySequence
+from PyQt5.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import (
     QAction,
     QApplication,
@@ -35,12 +35,17 @@ from noteanchor.autostart import is_autostart_enabled, set_autostart_enabled
 from noteanchor.icons import app_icon, svg_icon
 from noteanchor.models import (
     DEFAULT_FONT_SIZE,
+    DEFAULT_SKIN_OVERLAY,
     MAX_FONT_SIZE,
+    MAX_SKIN_OVERLAY,
     MIN_FONT_SIZE,
+    MIN_SKIN_OVERLAY,
     AppState,
     NoteTab,
     ProgressConfig,
     TodoItem,
+    VALID_PRIORITIES,
+    VALID_SKIN_TONES,
     local_now,
     now_iso,
     today_local_str,
@@ -49,6 +54,14 @@ from noteanchor.storage import StateStorage
 from noteanchor.ui.note_view import NoteView
 from noteanchor.ui.reminder_dialog import ReminderDialog
 from noteanchor.ui.search_view import SearchView
+from noteanchor.ui.skin import (
+    build_card_clip_path,
+    build_cover_pixmap,
+    detect_image_tone,
+    import_skin_image,
+    resolve_skin_palette,
+    skin_veil_color,
+)
 from noteanchor.ui.tab_rail import TabRail
 from noteanchor.ui.theme import PALETTE_ORDER, PALETTES, build_card_stylesheet, get_palette
 from noteanchor.ui.todo_view import TodoView
@@ -73,10 +86,123 @@ class _UpdateCheckBridge(QObject):
     finished = pyqtSignal(object, object, bool)  # (UpdateInfo | None, error | None, is_manual)
 
 
+class _SkinnedCardFrame(QFrame):
+    """Main card frame that paints an optional cached cover wallpaper + readability veil."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._skin_path: Optional[Path] = None
+        self._source_image: Optional[QImage] = None
+        self._detected_tone: str = "light"
+        self._scaled_pixmap: Optional[QPixmap] = None
+        self._scaled_size = QSize()
+        self._effective_dark = False
+        self._overlay = DEFAULT_SKIN_OVERLAY
+        self._border_color = QColor(15, 23, 42, 42)
+
+    def has_skin(self) -> bool:
+        return self._source_image is not None and not self._source_image.isNull()
+
+    def set_skin(
+        self,
+        path: Optional[Path],
+        *,
+        tone_mode: str,
+        overlay: float,
+    ) -> Tuple[bool, str]:
+        if path is None or not path.is_file():
+            self._skin_path = None
+            self._source_image = None
+            self._scaled_pixmap = None
+            self._scaled_size = QSize()
+            self._detected_tone = "light"
+            self.update()
+            return (False, "light")
+
+        if path != self._skin_path or self._source_image is None:
+            img = QImage(str(path))
+            if img.isNull():
+                self._skin_path = None
+                self._source_image = None
+                self._scaled_pixmap = None
+                self._scaled_size = QSize()
+                self._detected_tone = "light"
+                self.update()
+                return (False, "light")
+            self._skin_path = path
+            self._source_image = img
+            self._detected_tone = detect_image_tone(img)
+            self._scaled_pixmap = None
+            self._scaled_size = QSize()
+
+        effective = self._detected_tone if tone_mode == "auto" else tone_mode
+        self._effective_dark = effective == "dark"
+        self._overlay = max(MIN_SKIN_OVERLAY, min(MAX_SKIN_OVERLAY, float(overlay)))
+        self._border_color = (
+            QColor(255, 255, 255, 52) if self._effective_dark else QColor(15, 23, 42, 42)
+        )
+        self.update()
+        return (True, self._detected_tone)
+
+    def resizeEvent(self, event) -> None:
+        if event.size() != self._scaled_size:
+            self._scaled_pixmap = None
+        super().resizeEvent(event)
+
+    def paintEvent(self, event) -> None:
+        if self._source_image is None or self._source_image.isNull():
+            super().paintEvent(event)
+            return
+
+        if self._scaled_pixmap is None or self._scaled_size != self.size():
+            self._scaled_pixmap = build_cover_pixmap(self._source_image, self.size())
+            self._scaled_size = self.size()
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        clip = build_card_clip_path(rect)
+        painter.save()
+        painter.setClipPath(clip)
+        painter.drawPixmap(0, 0, self._scaled_pixmap)
+        painter.fillRect(self.rect(), skin_veil_color(self._effective_dark, self._overlay))
+        # Paint translucent glass header & footer tints directly onto the opaque card backing store
+        # so Qt5 WA_TranslucentBackground never punches alpha holes into child widgets.
+        hdr = self.findChild(QFrame, "headerBar")
+        if hdr is not None and hdr.isVisible():
+            hdr_tint = QColor(15, 23, 42, 86) if self._effective_dark else QColor(255, 255, 255, 92)
+            painter.fillRect(hdr.geometry(), hdr_tint)
+        ftr_tint = QColor(15, 23, 42, 60) if self._effective_dark else QColor(255, 255, 255, 68)
+        footer_h = 34
+        painter.fillRect(0, max(0, self.height() - footer_h), self.width(), footer_h, ftr_tint)
+        painter.restore()
+
+        painter.setPen(QPen(self._border_color, 1.0))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawPath(clip)
+        painter.end()
+
+
 class ColorSwatchPopup(QFrame):
     color_picked = pyqtSignal(str)
+    apply_color_all_requested = pyqtSignal(str)
+    pick_skin_requested = pyqtSignal()
+    clear_skin_requested = pyqtSignal()
+    skin_tone_changed = pyqtSignal(str)
+    skin_overlay_changed = pyqtSignal(float)
+    skin_overlay_committed = pyqtSignal(float)
 
-    def __init__(self, current_color: str, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        current_color: str,
+        parent: Optional[QWidget] = None,
+        *,
+        has_skin: bool = False,
+        skin_tone: str = "auto",
+        skin_overlay: float = DEFAULT_SKIN_OVERLAY,
+    ) -> None:
         super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint)
         self.setObjectName("colorPopup")
         self.setStyleSheet(
@@ -86,11 +212,86 @@ class ColorSwatchPopup(QFrame):
                 border: 1px solid #CBD5E1;
                 border-radius: 12px;
             }
+            QLabel.popTitle {
+                color: #334155;
+                font-size: 11px;
+                font-weight: 600;
+                background: transparent;
+            }
+            QLabel.popMuted {
+                color: #64748B;
+                font-size: 11px;
+                background: transparent;
+            }
+            QPushButton.popLink {
+                background: transparent;
+                color: #2563EB;
+                border: none;
+                padding: 0px 2px;
+                font-size: 11px;
+            }
+            QPushButton.popLink:hover {
+                text-decoration: underline;
+            }
+            QPushButton.popActionBtn {
+                background-color: #F8FAFC;
+                color: #1E293B;
+                border: 1px solid #CBD5E1;
+                border-radius: 7px;
+                padding: 4px 10px;
+                font-size: 11px;
+                font-weight: 500;
+            }
+            QPushButton.popActionBtn:hover {
+                border-color: #2563EB;
+                color: #2563EB;
+                background-color: #EFF6FF;
+            }
+            QPushButton.popToneBtn {
+                background-color: #F1F5F9;
+                color: #475569;
+                border: 1px solid #E2E8F0;
+                border-radius: 6px;
+                padding: 3px 8px;
+                font-size: 11px;
+            }
+            QPushButton.popToneBtn:hover {
+                border-color: #94A3B8;
+            }
+            QPushButton.popToneBtn:checked {
+                background-color: #2563EB;
+                color: #FFFFFF;
+                border-color: #2563EB;
+                font-weight: 600;
+            }
+            QFrame.popDivider {
+                background-color: #E2E8F0;
+                max-height: 1px;
+                min-height: 1px;
+                border: none;
+            }
             """
         )
-        row = QHBoxLayout(self)
-        row.setContentsMargins(10, 8, 10, 8)
-        row.setSpacing(7)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(11, 9, 11, 10)
+        outer.setSpacing(7)
+
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(0, 0, 0, 0)
+        lbl_color = QLabel("标签配色", self)
+        lbl_color.setProperty("class", "popTitle")
+        hdr.addWidget(lbl_color, 1)
+
+        btn_all = QPushButton("应用到全部标签", self)
+        btn_all.setProperty("class", "popLink")
+        btn_all.setCursor(Qt.PointingHandCursor)
+        btn_all.clicked.connect(lambda: self._apply_all(current_color))
+        hdr.addWidget(btn_all, 0)
+        outer.addLayout(hdr)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
 
         for key in PALETTE_ORDER:
             pal = PALETTES[key]
@@ -98,12 +299,15 @@ class ColorSwatchPopup(QFrame):
             btn.setFixedSize(24, 24)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setToolTip(pal.label)
-            border_color = "#1E293B" if key == current_color else pal.border
-            border_w = "2px" if key == current_color else "1px"
+            is_selected = key == current_color
+            is_pure = key == "pure"
+            fill = "#FFFFFF" if is_pure else (pal.tab_bg if not pal.is_dark else pal.body_bg)
+            border_color = "#1E293B" if is_selected else ("#CBD5E1" if is_pure else pal.border)
+            border_w = "2px" if is_selected else "1px"
             btn.setStyleSheet(
                 f"""
                 QToolButton {{
-                    background-color: {pal.tab_bg if not pal.is_dark else pal.body_bg};
+                    background-color: {fill};
                     border: {border_w} solid {border_color};
                     border-radius: 12px;
                 }}
@@ -112,15 +316,111 @@ class ColorSwatchPopup(QFrame):
                 }}
                 """
             )
-            if key == current_color:
-                btn.setIcon(svg_icon("check", "#FFFFFF", 12))
+            if is_selected:
+                check_color = "#2563EB" if is_pure else "#FFFFFF"
+                btn.setIcon(svg_icon("check", check_color, 12))
                 btn.setIconSize(QSize(12, 12))
             btn.clicked.connect(lambda _c=False, k=key: self._pick(k))
             row.addWidget(btn)
+        outer.addLayout(row)
+
+        div = QFrame(self)
+        div.setProperty("class", "popDivider")
+        outer.addWidget(div)
+
+        lbl_skin = QLabel("自定义图片皮肤（全局）", self)
+        lbl_skin.setProperty("class", "popTitle")
+        outer.addWidget(lbl_skin)
+
+        skin_btns = QHBoxLayout()
+        skin_btns.setContentsMargins(0, 0, 0, 0)
+        skin_btns.setSpacing(6)
+
+        pick_btn = QPushButton("选择背景图片…" if not has_skin else "更换背景图片…", self)
+        pick_btn.setProperty("class", "popActionBtn")
+        pick_btn.setCursor(Qt.PointingHandCursor)
+        pick_btn.clicked.connect(self._on_pick_skin)
+        skin_btns.addWidget(pick_btn, 1)
+
+        if has_skin:
+            clear_btn = QPushButton("恢复纯色", self)
+            clear_btn.setProperty("class", "popActionBtn")
+            clear_btn.setCursor(Qt.PointingHandCursor)
+            clear_btn.clicked.connect(self._on_clear_skin)
+            skin_btns.addWidget(clear_btn, 0)
+        outer.addLayout(skin_btns)
+
+        if has_skin:
+            tone_row = QHBoxLayout()
+            tone_row.setContentsMargins(0, 2, 0, 0)
+            tone_row.setSpacing(4)
+            tone_lbl = QLabel("文字明暗", self)
+            tone_lbl.setProperty("class", "popMuted")
+            tone_row.addWidget(tone_lbl, 0)
+            tone_row.addStretch(1)
+
+            self._tone_buttons = {}
+            for t_key, t_lbl in (("auto", "自动"), ("light", "浅底深字"), ("dark", "深底浅字")):
+                tb = QPushButton(t_lbl, self)
+                tb.setProperty("class", "popToneBtn")
+                tb.setCheckable(True)
+                tb.setChecked(skin_tone == t_key)
+                tb.setCursor(Qt.PointingHandCursor)
+                tb.clicked.connect(lambda _c=False, tk=t_key: self._on_tone_clicked(tk))
+                tone_row.addWidget(tb, 0)
+                self._tone_buttons[t_key] = tb
+            outer.addLayout(tone_row)
+
+            ov_row = QHBoxLayout()
+            ov_row.setContentsMargins(0, 0, 0, 0)
+            ov_row.setSpacing(6)
+            ov_lbl = QLabel("遮罩浓度", self)
+            ov_lbl.setProperty("class", "popMuted")
+            ov_row.addWidget(ov_lbl, 0)
+
+            ov_slider = QSlider(Qt.Horizontal, self)
+            ov_slider.setRange(int(round(MIN_SKIN_OVERLAY * 100)), int(round(MAX_SKIN_OVERLAY * 100)))
+            cur_pct = max(
+                int(round(MIN_SKIN_OVERLAY * 100)),
+                min(int(round(MAX_SKIN_OVERLAY * 100)), int(round(skin_overlay * 100))),
+            )
+            ov_slider.setValue(cur_pct)
+            ov_val = QLabel(f"{cur_pct}%", self)
+            ov_val.setProperty("class", "popMuted")
+            ov_val.setFixedWidth(30)
+
+            def _on_ov_change(v: int) -> None:
+                ov_val.setText(f"{v}%")
+                self.skin_overlay_changed.emit(round(v / 100.0, 2))
+
+            ov_slider.valueChanged.connect(_on_ov_change)
+            ov_slider.sliderReleased.connect(
+                lambda: self.skin_overlay_committed.emit(round(ov_slider.value() / 100.0, 2))
+            )
+            ov_row.addWidget(ov_slider, 1)
+            ov_row.addWidget(ov_val, 0)
+            outer.addLayout(ov_row)
 
     def _pick(self, color_key: str) -> None:
         self.color_picked.emit(color_key)
         self.close()
+
+    def _apply_all(self, color_key: str) -> None:
+        self.apply_color_all_requested.emit(color_key)
+        self.close()
+
+    def _on_pick_skin(self) -> None:
+        self.close()
+        self.pick_skin_requested.emit()
+
+    def _on_clear_skin(self) -> None:
+        self.close()
+        self.clear_skin_requested.emit()
+
+    def _on_tone_clicked(self, tone_key: str) -> None:
+        for tk, btn in self._tone_buttons.items():
+            btn.setChecked(tk == tone_key)
+        self.skin_tone_changed.emit(tone_key)
 
 
 class MainWindow(QWidget):
@@ -239,7 +539,7 @@ class MainWindow(QWidget):
         outer.addWidget(self._tab_rail, 0)
 
         # Right rounded sticky-note card
-        self._card = QFrame(self)
+        self._card = _SkinnedCardFrame(self)
         self._card.setObjectName("cardContainer")
         self._card.setMouseTracking(True)
         card_layout = QVBoxLayout(self._card)
@@ -336,6 +636,7 @@ class MainWindow(QWidget):
         self._todo_view.item_toggled.connect(self._on_toggle_todo)
         self._todo_view.item_edited.connect(self._on_edit_todo)
         self._todo_view.item_note_edited.connect(self._on_edit_todo_note)
+        self._todo_view.item_priority_changed.connect(self._on_change_todo_priority)
         self._todo_view.item_reminder_requested.connect(self._on_configure_reminder)
         self._todo_view.item_progress_requested.connect(self._on_configure_progress)
         self._todo_view.item_progress_stepped.connect(self._on_step_progress)
@@ -444,12 +745,35 @@ class MainWindow(QWidget):
     def _refresh_all(self) -> None:
         tabs = self._state.active_tabs()
         tab = self._current_tab()
-        palette = get_palette(tab.color)
+        base_palette = get_palette(tab.color)
+
+        skin_path = self._storage.resolve_skin_path(self._state.settings.skin_image)
+        has_skin, detected_tone = self._card.set_skin(
+            skin_path,
+            tone_mode=self._state.settings.skin_tone,
+            overlay=self._state.settings.skin_overlay,
+        )
+        palette = (
+            resolve_skin_palette(
+                base_palette,
+                skin_tone=self._state.settings.skin_tone,
+                detected_tone=detected_tone,
+            )
+            if has_skin
+            else base_palette
+        )
 
         self._tab_rail.set_tabs(tabs, tab.id)
         self._title_label.setText(tab.title)
 
-        self._card.setStyleSheet(build_card_stylesheet(palette, self._state.settings.font_size))
+        self._card.setStyleSheet(
+            build_card_stylesheet(
+                palette,
+                self._state.settings.font_size,
+                has_custom_skin=has_skin,
+            )
+        )
+        self._todo_view.repolish_controls()
         self._update_header_metrics(self._state.settings.font_size)
         self.setWindowOpacity(self._state.settings.opacity)
 
@@ -851,6 +1175,7 @@ class MainWindow(QWidget):
         self,
         text: str,
         scheduled_date: Optional[str] = None,
+        priority: str = "normal",
         *,
         is_tomorrow: bool = False,
     ) -> None:
@@ -865,9 +1190,31 @@ class MainWindow(QWidget):
             scheduled = scheduled_date if scheduled_date > today else None
         else:
             scheduled = self._tomorrow_ymd() if is_tomorrow else None
+        prio = priority if priority in VALID_PRIORITIES else "normal"
         tab.items.append(
-            TodoItem(text=text, scheduled_date=scheduled, created_at=ts, updated_at=ts)
+            TodoItem(
+                text=text,
+                priority=prio,
+                scheduled_date=scheduled,
+                created_at=ts,
+                updated_at=ts,
+            )
         )
+        tab.updated_at = ts
+        self._save()
+        self._refresh_all()
+
+    def _on_change_todo_priority(self, item_id: str, priority: str) -> None:
+        tab = self._current_tab()
+        item = self._state.find_item(tab.id, item_id)
+        if not item:
+            return
+        prio = priority if priority in VALID_PRIORITIES else "normal"
+        if item.priority == prio:
+            return
+        ts = now_iso()
+        item.priority = prio
+        item.updated_at = ts
         tab.updated_at = ts
         self._save()
         self._refresh_all()
@@ -1133,11 +1480,92 @@ class MainWindow(QWidget):
 
     def _on_open_color_picker(self) -> None:
         tab = self._current_tab()
-        popup = ColorSwatchPopup(tab.color, self)
+        has_skin = self._storage.resolve_skin_path(self._state.settings.skin_image) is not None
+        popup = ColorSwatchPopup(
+            tab.color,
+            self,
+            has_skin=has_skin,
+            skin_tone=self._state.settings.skin_tone,
+            skin_overlay=self._state.settings.skin_overlay,
+        )
         popup.color_picked.connect(lambda c: self._on_change_tab_color(tab.id, c))
-        pos = self._color_btn.mapToGlobal(QPoint(-140, self._color_btn.height() + 4))
+        popup.apply_color_all_requested.connect(self._on_apply_color_all_tabs)
+        popup.pick_skin_requested.connect(lambda: QTimer.singleShot(0, self.pick_skin_dialog))
+        popup.clear_skin_requested.connect(self.clear_skin_image)
+        popup.skin_tone_changed.connect(self._on_skin_tone_changed)
+        popup.skin_overlay_changed.connect(self._on_skin_overlay_preview)
+        popup.skin_overlay_committed.connect(self._on_skin_overlay_commit)
+        popup.adjustSize()
+        pos = self._color_btn.mapToGlobal(
+            QPoint(self._color_btn.width() - popup.width(), self._color_btn.height() + 4)
+        )
+        screen = QApplication.screenAt(self._color_btn.mapToGlobal(QPoint(0, 0)))
+        if screen is not None:
+            avail = screen.availableGeometry()
+            pos.setX(max(avail.left() + 8, min(pos.x(), avail.right() - popup.width() - 8)))
+            pos.setY(max(avail.top() + 8, min(pos.y(), avail.bottom() - popup.height() - 8)))
         popup.move(pos)
         popup.show()
+
+    def _on_apply_color_all_tabs(self, color_key: str) -> None:
+        if color_key not in PALETTES:
+            return
+        ts = now_iso()
+        changed = False
+        for t in self._state.active_tabs():
+            if t.color != color_key:
+                t.color = color_key
+                t.updated_at = ts
+                changed = True
+        if changed:
+            self._save()
+            self._refresh_all()
+
+    def pick_skin_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择自定义背景图片",
+            str(Path.home()),
+            "图片文件 (*.png *.jpg *.jpeg *.webp *.bmp)",
+        )
+        if not path:
+            return
+        self.apply_skin_from_file(Path(path))
+
+    def apply_skin_from_file(self, src_path: Path) -> bool:
+        try:
+            filename, _detected = import_skin_image(src_path, self._storage.ensure_skins_dir())
+        except Exception as exc:
+            QMessageBox.warning(self, "无法应用图片皮肤", str(exc))
+            return False
+        self._state.settings.skin_image = filename
+        self._storage.prune_unused_skins(filename)
+        self._save()
+        self._refresh_all()
+        self.show_notice("已应用自定义图片皮肤（点击顶栏调色板可调节文字明暗与遮罩浓度）。")
+        return True
+
+    def clear_skin_image(self) -> None:
+        self._state.settings.skin_image = None
+        self._storage.prune_unused_skins(None)
+        self._save()
+        self._refresh_all()
+
+    def _on_skin_tone_changed(self, tone: str) -> None:
+        if tone not in VALID_SKIN_TONES:
+            return
+        self._state.settings.skin_tone = tone
+        self._save()
+        self._refresh_all()
+
+    def _on_skin_overlay_preview(self, overlay: float) -> None:
+        self._state.settings.skin_overlay = max(MIN_SKIN_OVERLAY, min(MAX_SKIN_OVERLAY, overlay))
+        self._refresh_all()
+
+    def _on_skin_overlay_commit(self, overlay: float) -> None:
+        self._state.settings.skin_overlay = max(MIN_SKIN_OVERLAY, min(MAX_SKIN_OVERLAY, overlay))
+        self._save()
+        self._refresh_all()
 
     def _on_open_settings_menu(self) -> None:
         menu = QMenu(self)
@@ -1236,6 +1664,14 @@ class MainWindow(QWidget):
 
         menu.addSeparator()
 
+        act_skin = menu.addAction(svg_icon("palette", "#4F7DF3", 15), "自定义图片皮肤...")
+        act_skin.triggered.connect(lambda: QTimer.singleShot(0, self.pick_skin_dialog))
+        if self._storage.resolve_skin_path(self._state.settings.skin_image) is not None:
+            act_clear_skin = menu.addAction("恢复纯色皮肤")
+            act_clear_skin.triggered.connect(self.clear_skin_image)
+
+        menu.addSeparator()
+
         if self._available_update is not None:
             act_update = menu.addAction(
                 svg_icon("update_badge", "#4F7DF3", 15),
@@ -1294,8 +1730,26 @@ class MainWindow(QWidget):
 
     def _apply_font_size_ui(self) -> None:
         font_size = self._state.settings.font_size
-        palette = get_palette(self._current_tab().color)
-        self._card.setStyleSheet(build_card_stylesheet(palette, font_size))
+        base_palette = get_palette(self._current_tab().color)
+        skin_path = self._storage.resolve_skin_path(self._state.settings.skin_image)
+        has_skin, detected_tone = self._card.set_skin(
+            skin_path,
+            tone_mode=self._state.settings.skin_tone,
+            overlay=self._state.settings.skin_overlay,
+        )
+        palette = (
+            resolve_skin_palette(
+                base_palette,
+                skin_tone=self._state.settings.skin_tone,
+                detected_tone=detected_tone,
+            )
+            if has_skin
+            else base_palette
+        )
+        self._card.setStyleSheet(
+            build_card_stylesheet(palette, font_size, has_custom_skin=has_skin)
+        )
+        self._todo_view.repolish_controls()
         self._update_header_metrics(font_size)
         self._todo_view.set_font_size(font_size)
         self._note_view.set_font_size(font_size)

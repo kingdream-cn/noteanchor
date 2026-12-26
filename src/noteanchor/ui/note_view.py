@@ -51,6 +51,7 @@ class NoteView(QWidget):
 
         self._editor = QPlainTextEdit(self._stack)
         self._editor.setObjectName("noteEditor")
+        self._editor.viewport().setAutoFillBackground(False)
         self._editor.setPlaceholderText(
             "直接敲字记录想法、会议纪要或 Markdown 笔记（支持 # 标题、**加粗**、> [!tip] 卡片，按 Ctrl+E 预览）..."
         )
@@ -64,6 +65,7 @@ class NoteView(QWidget):
 
         self._preview = MarkdownPreviewBrowser(self._stack)
         self._preview.setObjectName("notePreview")
+        self._preview.viewport().setAutoFillBackground(False)
         self._preview.double_clicked.connect(
             lambda: self.set_preview_mode(False, focus_editor=True)
         )

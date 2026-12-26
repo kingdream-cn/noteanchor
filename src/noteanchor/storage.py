@@ -41,11 +41,44 @@ class StateStorage:
         self.data_dir = Path(data_dir) if data_dir is not None else default_data_dir()
         self.data_file = self.data_dir / "data.json"
         self.backup_dir = self.data_dir / "backups"
+        self.skins_dir = self.data_dir / "skins"
         self._last_backup_ts: float = 0.0
 
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.backup_dir.mkdir(parents=True, exist_ok=True)
+
+    def ensure_skins_dir(self) -> Path:
+        self.skins_dir.mkdir(parents=True, exist_ok=True)
+        return self.skins_dir
+
+    def resolve_skin_path(self, skin_image: Optional[str]) -> Optional[Path]:
+        if not skin_image or not isinstance(skin_image, str):
+            return None
+        cleaned = skin_image.strip()
+        if not cleaned:
+            return None
+        # Block path traversal for stored skin filenames while allowing absolute paths.
+        raw = Path(cleaned)
+        if raw.is_absolute():
+            return raw if raw.is_file() else None
+        if raw.name != cleaned or cleaned in (".", ".."):
+            return None
+        candidate = self.skins_dir / raw.name
+        return candidate if candidate.is_file() else None
+
+    def prune_unused_skins(self, keep_filename: Optional[str] = None) -> None:
+        if not self.skins_dir.exists():
+            return
+        for entry in self.skins_dir.iterdir():
+            if not entry.is_file():
+                continue
+            if keep_filename and entry.name == keep_filename:
+                continue
+            try:
+                entry.unlink()
+            except OSError:
+                pass
 
     @staticmethod
     def _parse_file(path: Path) -> AppState:

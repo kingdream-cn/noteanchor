@@ -154,6 +154,7 @@ class SearchView(QWidget):
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setFrameShape(QFrame.NoFrame)
+        self._scroll.viewport().setAutoFillBackground(False)
 
         self._results_widget = QWidget()
         self._results_widget.setObjectName("todoListContent")

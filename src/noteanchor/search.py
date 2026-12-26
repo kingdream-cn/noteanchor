@@ -9,6 +9,7 @@ from typing import List, Optional
 from noteanchor.models import (
     AppState,
     NoteTab,
+    PRIORITY_LABELS,
     TodoItem,
     format_scheduled_badge,
     local_now,
@@ -117,6 +118,8 @@ def search_workspace(
                                 format_scheduled_badge(item.scheduled_date, today_str),
                             ]
                         )
+                    if item.priority in ("urgent", "important"):
+                        extra_tags.append(PRIORITY_LABELS[item.priority])
                     if item.progress.enabled:
                         extra_tags.append(item.progress.compact_label())
                     if item.note.strip():
@@ -126,6 +129,8 @@ def search_workspace(
                         continue
 
                 snippet_bits = []
+                if item.priority in ("urgent", "important"):
+                    snippet_bits.append(f"[{PRIORITY_LABELS[item.priority]}]")
                 if item.is_scheduled_future(today_str) and item.scheduled_date:
                     parts = item.scheduled_date.split("-")
                     md = f"{parts[1]}-{parts[2]}" if len(parts) == 3 else item.scheduled_date

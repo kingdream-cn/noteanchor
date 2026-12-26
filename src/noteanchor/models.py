@@ -17,6 +17,7 @@ MIN_FONT_SIZE = 10
 MAX_FONT_SIZE = 24
 DEFAULT_FONT_SIZE = 13
 VALID_COLORS = (
+    "pure",
     "sky",
     "lavender",
     "butter",
@@ -25,6 +26,16 @@ VALID_COLORS = (
     "mist",
     "charcoal",
 )
+VALID_PRIORITIES = ("normal", "important", "urgent")
+PRIORITY_LABELS = {
+    "normal": "普通",
+    "important": "重要",
+    "urgent": "紧急",
+}
+VALID_SKIN_TONES = ("auto", "light", "dark")
+MIN_SKIN_OVERLAY = 0.35
+MAX_SKIN_OVERLAY = 0.92
+DEFAULT_SKIN_OVERLAY = 0.72
 
 WEEKDAY_LABELS = ("一", "二", "三", "四", "五", "六", "日")
 
@@ -292,6 +303,7 @@ class TodoItem:
     id: str = field(default_factory=new_id)
     text: str = ""
     note: str = ""
+    priority: str = "normal"
     completed: bool = False
     completed_at: Optional[str] = None
     scheduled_date: Optional[str] = None  # YYYY-MM-DD for future/tomorrow planned tasks
@@ -312,6 +324,7 @@ class TodoItem:
             "id": self.id,
             "text": self.text,
             "note": self.note,
+            "priority": self.priority if self.priority in VALID_PRIORITIES else "normal",
             "completed": bool(self.completed),
             "completed_at": self.completed_at,
             "scheduled_date": self.scheduled_date,
@@ -336,6 +349,9 @@ class TodoItem:
         note = raw.get("note", "")
         if not isinstance(note, str):
             note = ""
+        priority = raw.get("priority", "normal")
+        if not isinstance(priority, str) or priority not in VALID_PRIORITIES:
+            priority = "normal"
         created_at = raw.get("created_at") or now_iso()
         updated_at = raw.get("updated_at") or created_at
         if not isinstance(created_at, str) or not isinstance(updated_at, str):
@@ -345,6 +361,7 @@ class TodoItem:
             id=item_id,
             text=text,
             note=note,
+            priority=priority,
             completed=bool(raw.get("completed", False)),
             completed_at=raw.get("completed_at") if isinstance(raw.get("completed_at"), str) else None,
             scheduled_date=scheduled_date,
@@ -478,6 +495,9 @@ class AppSettings:
     auto_check_updates: bool = True
     last_update_check_at: Optional[str] = None
     ignored_update_version: Optional[str] = None
+    skin_image: Optional[str] = None
+    skin_tone: str = "auto"
+    skin_overlay: float = DEFAULT_SKIN_OVERLAY
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -495,6 +515,9 @@ class AppSettings:
             "auto_check_updates": bool(self.auto_check_updates),
             "last_update_check_at": self.last_update_check_at,
             "ignored_update_version": self.ignored_update_version,
+            "skin_image": self.skin_image,
+            "skin_tone": self.skin_tone if self.skin_tone in VALID_SKIN_TONES else "auto",
+            "skin_overlay": round(float(self.skin_overlay), 2),
         }
 
     @classmethod
@@ -523,6 +546,19 @@ class AppSettings:
         ignored_update_version = raw.get("ignored_update_version")
         if ignored_update_version is not None and not isinstance(ignored_update_version, str):
             ignored_update_version = None
+        skin_image = raw.get("skin_image")
+        if isinstance(skin_image, str) and skin_image.strip():
+            skin_image = skin_image.strip()
+        else:
+            skin_image = None
+        skin_tone = raw.get("skin_tone", "auto")
+        if not isinstance(skin_tone, str) or skin_tone not in VALID_SKIN_TONES:
+            skin_tone = "auto"
+        try:
+            skin_overlay = float(raw.get("skin_overlay", DEFAULT_SKIN_OVERLAY))
+        except (TypeError, ValueError):
+            skin_overlay = DEFAULT_SKIN_OVERLAY
+        skin_overlay = max(MIN_SKIN_OVERLAY, min(MAX_SKIN_OVERLAY, skin_overlay))
         return cls(
             x=x,
             y=y,
@@ -538,6 +574,9 @@ class AppSettings:
             auto_check_updates=bool(raw.get("auto_check_updates", True)),
             last_update_check_at=last_update_check_at,
             ignored_update_version=ignored_update_version,
+            skin_image=skin_image,
+            skin_tone=skin_tone,
+            skin_overlay=skin_overlay,
         )
 
 

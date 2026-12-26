@@ -27,6 +27,23 @@ class ThemePalette:
 
 
 PALETTES: Dict[str, ThemePalette] = {
+    "pure": ThemePalette(
+        key="pure",
+        label="原生纯白",
+        header_bg="#FFFFFF",
+        body_bg="#FFFFFF",
+        tab_bg="#E2E8F0",
+        tab_active_bg="#FFFFFF",
+        accent="#2563EB",
+        text="#18181B",
+        muted="#64748B",
+        border="#E4E4E7",
+        input_bg="#F8FAFC",
+        hover_bg="rgba(24, 24, 27, 0.05)",
+        badge_bg="rgba(37, 99, 235, 0.10)",
+        badge_text="#1D4ED8",
+        danger="#DC2626",
+    ),
     "sky": ThemePalette(
         key="sky",
         label="晴空蓝",
@@ -149,30 +166,59 @@ PALETTES: Dict[str, ThemePalette] = {
     ),
 }
 
-PALETTE_ORDER = ("sky", "lavender", "butter", "mint", "rose", "mist", "charcoal")
+PALETTE_ORDER = ("pure", "sky", "lavender", "butter", "mint", "rose", "mist", "charcoal")
 
 
 def get_palette(color_key: str) -> ThemePalette:
     return PALETTES.get(color_key, PALETTES["sky"])
 
 
-def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
+def build_card_stylesheet(
+    p: ThemePalette,
+    font_size: int = 13,
+    *,
+    has_custom_skin: bool = False,
+) -> str:
     small_font = max(9, font_size - 2)
     tiny_font = max(9, small_font - 1)
     header_font = min(18, font_size + 1)
     zoom_badge_bg = "rgba(51, 65, 85, 0.94)" if p.is_dark else "rgba(30, 41, 59, 0.88)"
     zoom_badge_border = f"1px solid {p.border}" if p.is_dark else "none"
+    if has_custom_skin:
+        card_bg_css = "background-color: transparent;\n        border: none;"
+        header_bg_css = "background: transparent;"
+        footer_bg_css = "background: transparent;"
+    else:
+        card_bg_css = f"background-color: {p.body_bg};\n        border: 1px solid {p.border};"
+        header_bg_css = f"background-color: {p.header_bg};"
+        footer_bg_css = "background: transparent;"
+
+    urgent_fg = "#FECDD3" if p.is_dark else "#E11D48"
+    urgent_bar = "#FB7185" if p.is_dark else "#E11D48"
+    urgent_bg = "#3A2230" if (p.is_dark and has_custom_skin) else (
+        "rgba(251, 113, 133, 0.14)" if p.is_dark else "rgba(225, 29, 72, 0.06)"
+    )
+    urgent_pill_bg = "#522536" if p.is_dark else "#FEE2E2"
+    urgent_bar_done = "#7F3B52" if p.is_dark else "rgba(225, 29, 72, 0.34)"
+
+    important_fg = "#FDE68A" if p.is_dark else "#B45309"
+    important_bar = "#FBBF24" if p.is_dark else "#D97706"
+    important_bg = "#332B21" if (p.is_dark and has_custom_skin) else (
+        "rgba(251, 191, 36, 0.13)" if p.is_dark else "rgba(217, 119, 6, 0.06)"
+    )
+    important_pill_bg = "#4A3A1B" if p.is_dark else "#FEF3C7"
+    important_bar_done = "#785D2A" if p.is_dark else "rgba(217, 119, 6, 0.34)"
+
     return f"""
     QFrame#cardContainer {{
-        background-color: {p.body_bg};
-        border: 1px solid {p.border};
+        {card_bg_css}
         border-top-right-radius: 12px;
         border-bottom-right-radius: 12px;
         border-bottom-left-radius: 10px;
         border-top-left-radius: 2px;
     }}
     QFrame#headerBar {{
-        background-color: {p.header_bg};
+        {header_bg_css}
         border-top-right-radius: 11px;
         border-top-left-radius: 1px;
         border-bottom: 1px solid {p.border};
@@ -238,6 +284,31 @@ def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
     }}
     QToolButton#quickAddBtn:hover {{
         background-color: {p.tab_bg};
+    }}
+    QPushButton#priorityTargetBtn {{
+        background-color: {p.input_bg};
+        color: {p.muted};
+        border: 1px solid {p.border};
+        border-radius: 8px;
+        padding: 0px 5px;
+        font-size: {small_font}px;
+        font-weight: 500;
+    }}
+    QPushButton#priorityTargetBtn:hover {{
+        border-color: {p.accent};
+        color: {p.text};
+    }}
+    QPushButton#priorityTargetBtn[priority="important"] {{
+        background-color: {important_pill_bg};
+        color: {important_fg};
+        border: 1px solid {important_bar};
+        font-weight: 700;
+    }}
+    QPushButton#priorityTargetBtn[priority="urgent"] {{
+        background-color: {urgent_pill_bg};
+        color: {urgent_fg};
+        border: 1px solid {urgent_bar};
+        font-weight: 700;
     }}
     QPushButton#dayTargetToggle {{
         background-color: {p.input_bg};
@@ -363,10 +434,75 @@ def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
     }}
     QFrame.todoRow {{
         background: transparent;
+        border-left: 3px solid transparent;
         border-radius: 8px;
     }}
     QFrame.todoRow:hover {{
         background-color: {p.hover_bg};
+    }}
+    QFrame.todoRow[priority="urgent"] {{
+        background-color: {urgent_bg};
+        border-left: 3px solid {urgent_bar};
+        border-top-left-radius: 3px;
+        border-bottom-left-radius: 3px;
+    }}
+    QFrame.todoRow[priority="important"] {{
+        background-color: {important_bg};
+        border-left: 3px solid {important_bar};
+        border-top-left-radius: 3px;
+        border-bottom-left-radius: 3px;
+    }}
+    QFrame.todoRow[priority="urgent"]:hover {{
+        background-color: {p.hover_bg};
+    }}
+    QFrame.todoRow[priority="important"]:hover {{
+        background-color: {p.hover_bg};
+    }}
+    QFrame.todoRow[priority="urgent"][completed="true"] {{
+        background: transparent;
+        border-left: 3px solid {urgent_bar_done};
+    }}
+    QFrame.todoRow[priority="important"][completed="true"] {{
+        background: transparent;
+        border-left: 3px solid {important_bar_done};
+    }}
+    QPushButton.priorityBadgeUrgent {{
+        background-color: {urgent_pill_bg};
+        color: {urgent_fg};
+        border: none;
+        border-radius: 5px;
+        padding: 1px 6px;
+        font-size: {tiny_font}px;
+        font-weight: 700;
+    }}
+    QPushButton.priorityBadgeUrgent:hover {{
+        background-color: {urgent_bar};
+        color: #FFFFFF;
+    }}
+    QPushButton.priorityBadgeUrgent[completed="true"] {{
+        background-color: transparent;
+        color: {p.muted};
+        border: 1px solid {urgent_bar_done};
+        font-weight: 500;
+    }}
+    QPushButton.priorityBadgeImportant {{
+        background-color: {important_pill_bg};
+        color: {important_fg};
+        border: none;
+        border-radius: 5px;
+        padding: 1px 6px;
+        font-size: {tiny_font}px;
+        font-weight: 700;
+    }}
+    QPushButton.priorityBadgeImportant:hover {{
+        background-color: {important_bar};
+        color: #FFFFFF;
+    }}
+    QPushButton.priorityBadgeImportant[completed="true"] {{
+        background-color: transparent;
+        color: {p.muted};
+        border: 1px solid {important_bar_done};
+        font-weight: 500;
     }}
     QLabel.todoText {{
         color: {p.text};
@@ -520,8 +656,10 @@ def build_card_stylesheet(p: ThemePalette, font_size: int = 13) -> str:
         background: transparent;
     }}
     QFrame#footerBar {{
-        background: transparent;
+        {footer_bg_css}
         border-top: 1px solid {p.border};
+        border-bottom-right-radius: 11px;
+        border-bottom-left-radius: 9px;
     }}
     QLabel#footerStatus {{
         color: {p.muted};

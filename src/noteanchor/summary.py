@@ -11,6 +11,7 @@ from noteanchor.models import (
     AppState,
     DailyCompletionRecord,
     DailyProgressRecord,
+    PRIORITY_LABELS,
     TodoItem,
     WEEKDAY_LABELS,
     format_scheduled_badge,
@@ -409,6 +410,11 @@ def build_daily_summary(
             t = clean_task_title(item.text)
             if not t:
                 return ""
+            prio_prefix = (
+                f"[{PRIORITY_LABELS[item.priority]}] "
+                if item.priority in ("urgent", "important")
+                else ""
+            )
             note_part = ""
             if include_notes and item.note.strip():
                 snip = summarize_task_note(item.note, max_chars=44)
@@ -416,20 +422,25 @@ def build_daily_summary(
                     note_part = f" — {snip}"
             if item.scheduled_date and item.scheduled_date > tomorrow_ymd:
                 badge = format_scheduled_badge(item.scheduled_date, today)
-                return f"- [{badge}] {t}{note_part}"
-            return f"- {t}{note_part}"
+                return f"- [{badge}] {prio_prefix}{t}{note_part}"
+            return f"- {prio_prefix}{t}{note_part}"
 
         def _format_pending_bullet(item: TodoItem) -> str:
             t = clean_task_title(item.text)
             if not t:
                 return ""
+            prio_prefix = (
+                f"[{PRIORITY_LABELS[item.priority]}] "
+                if item.priority in ("urgent", "important")
+                else ""
+            )
             prog_note = f"（进度 {item.progress.compact_label()}）" if item.progress.enabled else ""
             note_part = ""
             if include_notes and item.note.strip():
                 snip = summarize_task_note(item.note, max_chars=44)
                 if snip:
                     note_part = f" — {snip}"
-            return f"- {t}{prog_note}{note_part}"
+            return f"- {prio_prefix}{t}{prog_note}{note_part}"
 
         if tomorrow_items and today_pending:
             lines.extend(["", future_heading])

@@ -68,19 +68,21 @@ class TabButton(QToolButton):
             )
         else:
             bg = palette.tab_bg
-            icon_color = "#FFFFFF"
+            icon_color = "#475569" if tab.color == "pure" else "#FFFFFF"
+            border_css = "1px solid #CBD5E1" if tab.color == "pure" else "none"
             self.setFixedSize(28, 34)
             self.setStyleSheet(
                 f"""
                 QToolButton {{
                     background-color: {bg};
-                    border: none;
+                    border: {border_css};
                     border-top-left-radius: 7px;
                     border-bottom-left-radius: 7px;
                     padding: 3px;
                 }}
                 QToolButton:hover {{
                     background-color: {palette.accent};
+                    border-color: {palette.accent};
                 }}
                 """
             )
