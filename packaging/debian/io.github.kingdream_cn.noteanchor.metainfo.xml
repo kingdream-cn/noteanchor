@@ -55,6 +55,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.5.6" date="2026-12-27">
+      <description>
+        <p>Adopt a unified single-card layout with symmetrical 14px corners, an inner horizontal pill tab strip, a calm centered two-line header with status subtitle, a unified quick-add bar, hover-revealed task row actions, and a toggleable pure-QPainter glass test-tube progress pill paired with a lazy-loaded detail popup (Today/7-day switch, graduation scale, and per-tab breakdown).</p>
+        <p xml:lang="zh_CN">升级为一体化圆角白卡极简格局（14px 对称圆角消除外挂接缝）：内嵌水平胶囊标签条、居中双行标题与状态副标题、一体悬浮输入卡、待办行悬停显隐操作按钮，以及可在菜单内随时隐藏/显示并持久化的纯 QPainter「玻璃试管液柱进度管」胶囊与懒加载详情浮卡（支持今日/近 7 日切换、刻度与分标签页明细）。</p>
+      </description>
+    </release>
     <release version="0.5.5" date="2026-12-26">
       <description>
         <p>Add a native minimalist pure-white tab palette, global custom image skins with auto light/dark detection and readability veil slider, and lightweight task priorities (urgent/important/normal) synced with search, summaries, and midnight rollover.</p>

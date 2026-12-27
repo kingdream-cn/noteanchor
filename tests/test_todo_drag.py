@@ -93,7 +93,7 @@ def test_tab_rail_pointer_drag_and_wheel_switch() -> None:
     t3 = NoteTab(title="标签3", tab_type="todo", color="butter")
 
     rail = TabRail()
-    rail.resize(36, 300)
+    rail.resize(320, 36)
     rail.set_tabs([t1, t2, t3], t1.id)
     rail.show()
     app.processEvents()
@@ -104,7 +104,7 @@ def test_tab_rail_pointer_drag_and_wheel_switch() -> None:
     assert rail._switch_by_wheel(-120) is True
     assert selected == [t2.id]
 
-    # Pointer drag t3 up above t1
+    # Horizontal pointer drag t3 left before t1
     reordered: list[list[str]] = []
     rail.tabs_reordered.connect(reordered.append)
 
@@ -114,8 +114,8 @@ def test_tab_rail_pointer_drag_and_wheel_switch() -> None:
 
     start_local = QPoint(10, 10)
     start_global = btn3.mapToGlobal(start_local)
-    mid_global = start_global - QPoint(0, 20)
-    end_global = btn1.mapToGlobal(QPoint(10, 2))
+    mid_global = start_global - QPoint(20, 0)
+    end_global = btn1.mapToGlobal(QPoint(2, 10))
 
     app.sendEvent(
         btn3,

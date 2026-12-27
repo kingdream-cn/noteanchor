@@ -28,9 +28,10 @@ src/noteanchor/
 ├── icons.py            # Embedded SVG icons rendered via QSvgRenderer
 └── ui/
     ├── theme.py        # 6 macaron light palettes + 1 dark eye-care palette + QSS generator
-    ├── main_window.py  # Frameless card window, toolbar, drag/resize, undo toast, lazy SummaryDialog
-    ├── tab_rail.py     # Left colored tabs with pure in-widget pointer drag & wheel switching
-    ├── todo_view.py    # Todo checklist with Today/Tomorrow/Calendar scheduling, progress bar, pointer drag
+    ├── main_window.py  # Unified single-card window, centered 2-line header, drag/resize, undo toast, lazy dialogs
+    ├── tab_rail.py     # Inner horizontal pill tab bar with in-widget pointer drag & wheel switching
+    ├── progress_tube.py # Pure-QPainter glass test-tube header pill & lazy WA_DeleteOnClose detail popup
+    ├── todo_view.py    # Todo checklist with unified quick-add card, hover-revealed row actions, progress bar, pointer drag
     ├── calendar_popup.py # Lazy-loaded, WA_DeleteOnClose mini calendar popup for arbitrary future scheduling
     ├── note_view.py    # Markdown-highlighted note editor + Ctrl+E preview toggle with 300ms autosave
     ├── markdown_widgets.py # Lightweight QSyntaxHighlighter + QTextBrowser Markdown preview widget

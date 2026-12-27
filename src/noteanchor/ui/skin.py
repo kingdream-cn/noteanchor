@@ -142,21 +142,9 @@ def build_cover_pixmap(source_image: QImage, target_size: QSize) -> QPixmap:
 
 
 def build_card_clip_path(rect: QRectF) -> QPainterPath:
-    """Asymmetric rounded rectangle matching QFrame#cardContainer QSS corners."""
-    x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
-    r_tl, r_tr, r_br, r_bl = 2.0, 12.0, 12.0, 10.0
-
+    """Symmetrical rounded rectangle matching QFrame#cardContainer QSS corners."""
     path = QPainterPath()
-    path.moveTo(x + r_tl, y)
-    path.lineTo(x + w - r_tr, y)
-    path.quadTo(x + w, y, x + w, y + r_tr)
-    path.lineTo(x + w, y + h - r_br)
-    path.quadTo(x + w, y + h, x + w - r_br, y + h)
-    path.lineTo(x + r_bl, y + h)
-    path.quadTo(x, y + h, x, y + h - r_bl)
-    path.lineTo(x, y + r_tl)
-    path.quadTo(x, y, x + r_tl, y)
-    path.closeSubpath()
+    path.addRoundedRect(rect, 14.0, 14.0)
     return path
 
 

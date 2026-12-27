@@ -212,23 +212,30 @@ def build_card_stylesheet(
     return f"""
     QFrame#cardContainer {{
         {card_bg_css}
-        border-top-right-radius: 12px;
-        border-bottom-right-radius: 12px;
-        border-bottom-left-radius: 10px;
-        border-top-left-radius: 2px;
+        border-radius: 14px;
     }}
     QFrame#headerBar {{
         {header_bg_css}
-        border-top-right-radius: 11px;
-        border-top-left-radius: 1px;
-        border-bottom: 1px solid {p.border};
+        border-top-left-radius: 13px;
+        border-top-right-radius: 13px;
+        border-bottom: none;
     }}
     QLabel#headerTitle {{
         color: {p.text};
         font-size: {header_font}px;
         font-weight: 600;
-        padding: 2px 4px;
+        padding: 0px 4px;
         background: transparent;
+    }}
+    QLabel#headerSubtitle {{
+        color: {p.muted};
+        font-size: {tiny_font}px;
+        background: transparent;
+        padding: 0px 4px;
+    }}
+    QFrame#tabStripBar {{
+        background: transparent;
+        border-bottom: 1px solid {p.border};
     }}
     QLineEdit#headerTitleEdit {{
         color: {p.text};
@@ -263,85 +270,86 @@ def build_card_stylesheet(
         font-size: {small_font}px;
         background: transparent;
     }}
-    QLineEdit#quickAddInput {{
+    QFrame#quickAddCard {{
         background-color: {p.input_bg};
-        color: {p.text};
         border: 1px solid {p.border};
-        border-radius: 8px;
-        padding: 6px 10px;
+        border-radius: 11px;
+    }}
+    QLineEdit#quickAddInput {{
+        background: transparent;
+        color: {p.text};
+        border: none;
+        padding: 4px 6px;
         font-size: {font_size}px;
         selection-background-color: {p.accent};
         selection-color: #FFFFFF;
     }}
     QLineEdit#quickAddInput:focus {{
-        border: 1px solid {p.accent};
+        border: none;
     }}
     QToolButton#quickAddBtn {{
         background-color: {p.accent};
         border: none;
-        border-radius: 8px;
-        padding: 5px;
+        border-radius: 7px;
+        padding: 3px;
     }}
     QToolButton#quickAddBtn:hover {{
         background-color: {p.tab_bg};
     }}
     QPushButton#priorityTargetBtn {{
-        background-color: {p.input_bg};
+        background-color: transparent;
         color: {p.muted};
-        border: 1px solid {p.border};
-        border-radius: 8px;
-        padding: 0px 5px;
+        border: none;
+        border-radius: 7px;
+        padding: 2px 6px;
         font-size: {small_font}px;
         font-weight: 500;
     }}
     QPushButton#priorityTargetBtn:hover {{
-        border-color: {p.accent};
+        background-color: {p.hover_bg};
         color: {p.text};
     }}
     QPushButton#priorityTargetBtn[priority="important"] {{
         background-color: {important_pill_bg};
         color: {important_fg};
-        border: 1px solid {important_bar};
+        border: none;
         font-weight: 700;
     }}
     QPushButton#priorityTargetBtn[priority="urgent"] {{
         background-color: {urgent_pill_bg};
         color: {urgent_fg};
-        border: 1px solid {urgent_bar};
+        border: none;
         font-weight: 700;
     }}
     QPushButton#dayTargetToggle {{
-        background-color: {p.input_bg};
+        background-color: transparent;
         color: {p.muted};
-        border: 1px solid {p.border};
-        border-radius: 8px;
-        padding: 0px 7px;
+        border: none;
+        border-radius: 7px;
+        padding: 2px 6px;
         font-size: {small_font}px;
         font-weight: 500;
     }}
     QPushButton#dayTargetToggle:hover {{
-        border-color: {p.accent};
+        background-color: {p.hover_bg};
         color: {p.text};
     }}
     QPushButton#dayTargetToggle:checked {{
         background-color: {p.badge_bg};
-        border-color: {p.accent};
         color: {p.badge_text};
         font-weight: 600;
     }}
     QToolButton#calendarPickBtn {{
-        background-color: {p.input_bg};
-        border: 1px solid {p.border};
-        border-radius: 8px;
-        padding: 4px;
+        background-color: transparent;
+        border: none;
+        border-radius: 7px;
+        padding: 3px;
     }}
     QToolButton#calendarPickBtn:hover {{
-        border-color: {p.accent};
         background-color: {p.hover_bg};
     }}
     QToolButton#calendarPickBtn[active="true"] {{
         background-color: {p.badge_bg};
-        border-color: {p.accent};
     }}
     QPushButton#tomorrowHeaderBtn {{
         background: transparent;
@@ -435,7 +443,7 @@ def build_card_stylesheet(
     QFrame.todoRow {{
         background: transparent;
         border-left: 3px solid transparent;
-        border-radius: 8px;
+        border-radius: 10px;
     }}
     QFrame.todoRow:hover {{
         background-color: {p.hover_bg};
@@ -443,14 +451,14 @@ def build_card_stylesheet(
     QFrame.todoRow[priority="urgent"] {{
         background-color: {urgent_bg};
         border-left: 3px solid {urgent_bar};
-        border-top-left-radius: 3px;
-        border-bottom-left-radius: 3px;
+        border-top-left-radius: 4px;
+        border-bottom-left-radius: 4px;
     }}
     QFrame.todoRow[priority="important"] {{
         background-color: {important_bg};
         border-left: 3px solid {important_bar};
-        border-top-left-radius: 3px;
-        border-bottom-left-radius: 3px;
+        border-top-left-radius: 4px;
+        border-bottom-left-radius: 4px;
     }}
     QFrame.todoRow[priority="urgent"]:hover {{
         background-color: {p.hover_bg};

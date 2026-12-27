@@ -227,20 +227,19 @@ class TodoRowWidget(QFrame):
         self.customContextMenuRequested.connect(self._open_context_menu)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(2, 5, 4, 5)
+        root.setContentsMargins(2, 7, 6, 7)
         root.setSpacing(0)
 
         top_row = QHBoxLayout()
         top_row.setContentsMargins(0, 0, 0, 0)
-        top_row.setSpacing(5)
+        top_row.setSpacing(6)
 
-        # Subtle drag grip handle on left
+        # Subtle drag grip handle (icon revealed on hover to prevent jitter)
         self._grip = QLabel(self)
-        self._grip.setFixedSize(14, 20)
+        self._grip.setFixedSize(12, 20)
         self._grip.setAlignment(Qt.AlignCenter)
         self._grip.setCursor(Qt.OpenHandCursor)
         self._grip.setToolTip("按住上下拖动排序")
-        self._grip.setPixmap(svg_icon("grip", palette.muted, 13).pixmap(QSize(13, 13)))
         self._grip.setStyleSheet("background: transparent;")
         top_row.addWidget(self._grip, 0, Qt.AlignTop)
 
@@ -290,12 +289,14 @@ class TodoRowWidget(QFrame):
         title_col.addWidget(self._title_edit_box)
         top_row.addLayout(title_col, 1)
 
-        # Right action icons (compact 22x22)
-        actions = QHBoxLayout()
+        # Right action icons (hover-revealed for calm resting list)
+        self._actions_widget = QWidget(self)
+        self._actions_widget.setStyleSheet("background: transparent;")
+        actions = QHBoxLayout(self._actions_widget)
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(1)
 
-        prog_btn = QToolButton(self)
+        prog_btn = QToolButton(self._actions_widget)
         prog_btn.setProperty("class", "rowActionBtn")
         prog_btn.setFixedSize(22, 22)
         prog_btn.setCursor(Qt.PointingHandCursor)
@@ -312,7 +313,7 @@ class TodoRowWidget(QFrame):
         actions.addWidget(prog_btn)
 
         has_rem = item.reminder.enabled or bool(item.reminder.snooze_until)
-        bell_btn = QToolButton(self)
+        bell_btn = QToolButton(self._actions_widget)
         bell_btn.setProperty("class", "rowActionBtn")
         bell_btn.setFixedSize(22, 22)
         bell_btn.setCursor(Qt.PointingHandCursor)
@@ -324,7 +325,7 @@ class TodoRowWidget(QFrame):
         bell_btn.clicked.connect(lambda: self.reminder_clicked.emit(self.item_id))
         actions.addWidget(bell_btn)
 
-        del_btn = QToolButton(self)
+        del_btn = QToolButton(self._actions_widget)
         del_btn.setProperty("class", "rowActionBtn")
         del_btn.setFixedSize(22, 22)
         del_btn.setCursor(Qt.PointingHandCursor)
@@ -334,8 +335,8 @@ class TodoRowWidget(QFrame):
         del_btn.clicked.connect(lambda: self.deleted.emit(self.item_id))
         actions.addWidget(del_btn)
 
-        top_row.addLayout(actions, 0)
-        top_row.setAlignment(actions, Qt.AlignTop)
+        self._actions_widget.hide()
+        top_row.addWidget(self._actions_widget, 0, Qt.AlignTop)
         root.addLayout(top_row)
 
         # Full-width indented sub-body below top_row (aligned with title left edge).
@@ -636,9 +637,9 @@ class TodoRowWidget(QFrame):
 
     def _apply_checkbox_style(self) -> None:
         p = self._palette
-        chk_sz = max(20, min(26, self._font_size + 6))
-        radius = chk_sz // 2
-        icon_sz = max(12, chk_sz - 8)
+        chk_sz = max(18, min(24, self._font_size + 5))
+        radius = 6
+        icon_sz = max(11, chk_sz - 7)
         if self._item.completed:
             self._check_btn.setIcon(svg_icon("check", "#FFFFFF", icon_sz))
             self._check_btn.setIconSize(QSize(icon_sz, icon_sz))
@@ -809,6 +810,16 @@ class TodoRowWidget(QFrame):
             self.drag_requested.emit(self, global_pos, hotspot)
             return True
         return False
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._grip.setPixmap(svg_icon("grip", self._palette.muted, 12).pixmap(QSize(12, 12)))
+        self._actions_widget.show()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._grip.clear()
+        self._actions_widget.hide()
+        super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton and not self._is_editing_any():
@@ -1139,51 +1150,53 @@ class TodoView(QWidget):
         layout.setContentsMargins(10, 10, 10, 0)
         layout.setSpacing(8)
 
-        # Quick add bar with Today/Tomorrow toggle + Calendar date picker
-        input_row = QHBoxLayout()
-        input_row.setContentsMargins(0, 0, 0, 0)
-        input_row.setSpacing(4)
+        # Quick add elevated card with inline priority / Today-Tomorrow / Calendar controls
+        self._quick_add_card = QFrame(self)
+        self._quick_add_card.setObjectName("quickAddCard")
+        input_row = QHBoxLayout(self._quick_add_card)
+        input_row.setContentsMargins(8, 3, 4, 3)
+        input_row.setSpacing(3)
 
-        self._input = QLineEdit(self)
+        self._input = QLineEdit(self._quick_add_card)
         self._input.setObjectName("quickAddInput")
         self._input.setPlaceholderText("输入今日待办，按 Enter 添加...")
         self._input.returnPressed.connect(self._on_add)
         input_row.addWidget(self._input, 1)
 
-        self._priority_btn = QPushButton("普", self)
+        self._priority_btn = QPushButton("普", self._quick_add_card)
         self._priority_btn.setObjectName("priorityTargetBtn")
-        self._priority_btn.setFixedHeight(32)
+        self._priority_btn.setFixedHeight(26)
         self._priority_btn.setCursor(Qt.PointingHandCursor)
         self._priority_btn.clicked.connect(self._on_cycle_target_priority)
         input_row.addWidget(self._priority_btn, 0)
 
-        self._day_toggle = QPushButton("今日", self)
+        self._day_toggle = QPushButton("今日", self._quick_add_card)
         self._day_toggle.setObjectName("dayTargetToggle")
         self._day_toggle.setCheckable(True)
-        self._day_toggle.setFixedHeight(32)
+        self._day_toggle.setFixedHeight(26)
         self._day_toggle.setCursor(Qt.PointingHandCursor)
         self._day_toggle.setToolTip("一键切换「今日 / 明日」；右侧日历图标可选任意未来日期")
         self._day_toggle.clicked.connect(self._on_day_toggle_clicked)
         input_row.addWidget(self._day_toggle, 0)
 
-        self._cal_btn = QToolButton(self)
+        self._cal_btn = QToolButton(self._quick_add_card)
         self._cal_btn.setObjectName("calendarPickBtn")
-        self._cal_btn.setFixedSize(30, 32)
+        self._cal_btn.setFixedSize(26, 26)
         self._cal_btn.setCursor(Qt.PointingHandCursor)
         self._cal_btn.setToolTip("打开迷你日历选择任意未来排期日期")
         self._cal_btn.clicked.connect(self._on_open_input_calendar)
         input_row.addWidget(self._cal_btn, 0)
 
-        self._add_btn = QToolButton(self)
+        self._add_btn = QToolButton(self._quick_add_card)
         self._add_btn.setObjectName("quickAddBtn")
-        self._add_btn.setFixedSize(32, 32)
+        self._add_btn.setFixedSize(26, 26)
         self._add_btn.setCursor(Qt.PointingHandCursor)
         self._add_btn.setToolTip("添加待办 (Enter)")
-        self._add_btn.setIcon(svg_icon("plus", "#FFFFFF", 16))
-        self._add_btn.setIconSize(QSize(16, 16))
+        self._add_btn.setIcon(svg_icon("plus", "#FFFFFF", 14))
+        self._add_btn.setIconSize(QSize(14, 14))
         self._add_btn.clicked.connect(self._on_add)
         input_row.addWidget(self._add_btn)
-        layout.addLayout(input_row)
+        layout.addWidget(self._quick_add_card)
         self._sync_day_controls()
         self._sync_priority_btn()
 
@@ -1228,10 +1241,10 @@ class TodoView(QWidget):
         self._apply_control_metrics()
 
     def _apply_control_metrics(self) -> None:
-        ctrl_h = max(32, self._font_size + 18)
-        self._priority_btn.setFixedSize(max(28, ctrl_h - 4), ctrl_h)
+        ctrl_h = max(26, self._font_size + 13)
+        self._priority_btn.setFixedSize(max(26, ctrl_h), ctrl_h)
         self._day_toggle.setFixedHeight(ctrl_h)
-        self._cal_btn.setFixedSize(max(30, ctrl_h - 2), ctrl_h)
+        self._cal_btn.setFixedSize(ctrl_h, ctrl_h)
         self._add_btn.setFixedSize(ctrl_h, ctrl_h)
 
     def _on_cycle_target_priority(self) -> None:
@@ -1244,6 +1257,7 @@ class TodoView(QWidget):
     def repolish_controls(self) -> None:
         """Force Qt5 QStyleSheetStyle to refresh cached palettes on persistent controls."""
         for widget in (
+            self._quick_add_card,
             self._input,
             self._priority_btn,
             self._day_toggle,

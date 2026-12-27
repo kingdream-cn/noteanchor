@@ -693,3 +693,155 @@ def append_new_completions_to_draft(
     base = existing_draft.rstrip()
     joined = "\n".join(appended_lines)
     return f"{base}\n{joined}" if base else joined
+
+
+@dataclass(frozen=True)
+class TabProgressStat:
+    tab_id: str
+    tab_title: str
+    tab_color: str
+    completed_count: int
+    pending_count: int
+    total_count: int
+    percent: int
+
+
+@dataclass(frozen=True)
+class ProgressTubeSnapshot:
+    mode: str  # "today" | "7d"
+    label: str
+    completed_count: int
+    pending_count: int
+    total_count: int
+    ratio: float
+    percent: int
+    active_days: int
+    footer_text: str
+    tooltip_text: str
+    tab_stats: Tuple[TabProgressStat, ...] = ()
+    week_percent: int = 0
+
+
+def build_progress_tube_snapshot(
+    state: AppState,
+    mode: str = "today",
+    now: Optional[datetime] = None,
+) -> ProgressTubeSnapshot:
+    """Compute today's or 7-day completion stats for the glass progress tube."""
+    current = now if now is not None else local_now()
+    today_str = today_local_str(current)
+    norm_mode = "7d" if mode == "7d" else "today"
+
+    pending_by_tab: dict[str, int] = {}
+    pending_count = 0
+    for tab in state.active_tabs():
+        if tab.tab_type != "todo":
+            continue
+        t_pend = sum(
+            1
+            for item in tab.active_items()
+            if not item.completed and not item.is_scheduled_future(today_str)
+        )
+        if t_pend > 0:
+            pending_by_tab[tab.id] = t_pend
+            pending_count += t_pend
+
+    completed_by_tab: dict[str, int] = {}
+    week_completed_count = 0
+    week_active_days = 0
+    week_completed_by_tab: dict[str, int] = {}
+    for offset in range(6, -1, -1):
+        ymd = (current.date() - timedelta(days=offset)).strftime("%Y-%m-%d")
+        day_recs = get_day_completed_records(state, ymd, now=current)
+        if day_recs:
+            week_active_days += 1
+            week_completed_count += len(day_recs)
+            for rec in day_recs:
+                week_completed_by_tab[rec.tab_id] = (
+                    week_completed_by_tab.get(rec.tab_id, 0) + 1
+                )
+
+    week_total_count = week_completed_count + pending_count
+    week_ratio = (
+        min(1.0, max(0.0, week_completed_count / week_total_count))
+        if week_total_count > 0
+        else 0.0
+    )
+    week_percent = int(round(week_ratio * 100))
+
+    if norm_mode == "today":
+        records = get_day_completed_records(state, today_str, now=current)
+        for rec in records:
+            completed_by_tab[rec.tab_id] = completed_by_tab.get(rec.tab_id, 0) + 1
+        completed_count = len(records)
+        active_days = 1 if completed_count > 0 else 0
+        label = "TODAY"
+    else:
+        completed_count = week_completed_count
+        active_days = week_active_days
+        completed_by_tab = week_completed_by_tab
+        label = "7 DAYS"
+
+    total_count = completed_count + pending_count
+    ratio = min(1.0, max(0.0, completed_count / total_count)) if total_count > 0 else 0.0
+    percent = int(round(ratio * 100))
+
+    if norm_mode == "today":
+        footer_text = (
+            f"今日 {completed_count}/{total_count} 项"
+            if total_count > 0
+            else "今日暂无待办"
+        )
+        tooltip_text = (
+            f"今日进度：{percent}%（已完成 {completed_count}/{total_count} 项）· 近 7 日 {week_percent}%\n点击展开详细玻璃试管"
+            if total_count > 0
+            else f"今日暂无待办 · 近 7 日 {week_percent}%\n点击展开详细玻璃试管"
+        )
+    else:
+        footer_text = (
+            f"近7日 {completed_count} 项 · 活跃 {active_days}/7 天"
+            if total_count > 0
+            else "近7日暂无记录"
+        )
+        tooltip_text = (
+            f"近 7 日进度：{percent}%（已完成 {completed_count} 项，待办 {pending_count} 项，活跃 {active_days}/7 天）\n点击展开详细玻璃试管"
+            if total_count > 0
+            else "近 7 日暂无记录\n点击展开详细玻璃试管"
+        )
+
+    tab_stats: List[TabProgressStat] = []
+    for tab in state.active_tabs():
+        if tab.tab_type != "todo":
+            continue
+        t_comp = completed_by_tab.get(tab.id, 0)
+        t_pend = pending_by_tab.get(tab.id, 0)
+        t_total = t_comp + t_pend
+        if t_total <= 0:
+            continue
+        t_pct = int(round((t_comp / t_total) * 100))
+        tab_stats.append(
+            TabProgressStat(
+                tab_id=tab.id,
+                tab_title=tab.title,
+                tab_color=tab.color,
+                completed_count=t_comp,
+                pending_count=t_pend,
+                total_count=t_total,
+                percent=t_pct,
+            )
+        )
+
+    return ProgressTubeSnapshot(
+        mode=norm_mode,
+        label=label,
+        completed_count=completed_count,
+        pending_count=pending_count,
+        total_count=total_count,
+        ratio=ratio,
+        percent=percent,
+        active_days=active_days,
+        footer_text=footer_text,
+        tooltip_text=tooltip_text,
+        tab_stats=tuple(tab_stats),
+        week_percent=week_percent,
+    )

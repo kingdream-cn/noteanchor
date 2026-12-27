@@ -498,6 +498,7 @@ class AppSettings:
     skin_image: Optional[str] = None
     skin_tone: str = "auto"
     skin_overlay: float = DEFAULT_SKIN_OVERLAY
+    show_progress_tube: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -518,6 +519,7 @@ class AppSettings:
             "skin_image": self.skin_image,
             "skin_tone": self.skin_tone if self.skin_tone in VALID_SKIN_TONES else "auto",
             "skin_overlay": round(float(self.skin_overlay), 2),
+            "show_progress_tube": bool(self.show_progress_tube),
         }
 
     @classmethod
@@ -577,6 +579,7 @@ class AppSettings:
             skin_image=skin_image,
             skin_tone=skin_tone,
             skin_overlay=skin_overlay,
+            show_progress_tube=bool(raw.get("show_progress_tube", True)),
         )
 
 

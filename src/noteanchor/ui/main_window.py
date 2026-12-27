@@ -51,6 +51,7 @@ from noteanchor.models import (
     today_local_str,
 )
 from noteanchor.storage import StateStorage
+from noteanchor.summary import build_progress_tube_snapshot
 from noteanchor.ui.note_view import NoteView
 from noteanchor.ui.reminder_dialog import ReminderDialog
 from noteanchor.ui.search_view import SearchView
@@ -471,6 +472,7 @@ class MainWindow(QWidget):
         self._undo_timer.timeout.connect(self._hide_undo_bar)
 
         self._search_open = False
+        self._progress_tube_mode = "today"
         self._summary_dialog = None
         self._update_dialog = None
         self._available_update: Optional[UpdateInfo] = None
@@ -524,21 +526,9 @@ class MainWindow(QWidget):
 
     def _build_ui(self) -> None:
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(2, 4, 6, 6)
+        outer.setContentsMargins(4, 4, 4, 4)
         outer.setSpacing(0)
 
-        # Left vertical colored tab rail
-        self._tab_rail = TabRail(self)
-        self._tab_rail.tab_selected.connect(self._on_tab_selected)
-        self._tab_rail.add_tab_requested.connect(self._on_add_tab)
-        self._tab_rail.rename_tab_requested.connect(self._on_rename_tab_dialog)
-        self._tab_rail.change_color_requested.connect(self._on_change_tab_color)
-        self._tab_rail.move_tab_requested.connect(self._on_move_tab)
-        self._tab_rail.tabs_reordered.connect(self._on_reorder_tabs)
-        self._tab_rail.delete_tab_requested.connect(self._on_delete_tab)
-        outer.addWidget(self._tab_rail, 0)
-
-        # Right rounded sticky-note card
         self._card = _SkinnedCardFrame(self)
         self._card.setObjectName("cardContainer")
         self._card.setMouseTracking(True)
@@ -546,65 +536,85 @@ class MainWindow(QWidget):
         card_layout.setContentsMargins(0, 0, 0, 0)
         card_layout.setSpacing(0)
 
-        # Top header bar (draggable)
+        # Top header bar (draggable): pin left | centered title + subtitle | tube/menu/close right
         self._header = QFrame(self._card)
         self._header.setObjectName("headerBar")
-        self._header.setFixedHeight(38)
+        self._header.setFixedHeight(50)
 
         h_layout = QHBoxLayout(self._header)
-        h_layout.setContentsMargins(10, 4, 6, 4)
-        h_layout.setSpacing(2)
+        h_layout.setContentsMargins(10, 6, 8, 4)
+        h_layout.setSpacing(4)
+
+        self._mode_btn = self._make_header_btn()
+        self._mode_btn.clicked.connect(self._on_cycle_window_mode)
+        h_layout.addWidget(self._mode_btn, 0, Qt.AlignVCenter)
+
+        title_col = QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(1)
 
         self._title_label = QLabel("", self._header)
         self._title_label.setObjectName("headerTitle")
+        self._title_label.setAlignment(Qt.AlignCenter)
         self._title_label.setToolTip("双击重命名当前标签，按住此处拖动窗口")
-        h_layout.addWidget(self._title_label, 1)
+        title_col.addWidget(self._title_label)
 
         self._title_edit = QLineEdit(self._header)
         self._title_edit.setObjectName("headerTitleEdit")
+        self._title_edit.setAlignment(Qt.AlignCenter)
         self._title_edit.hide()
         self._title_edit.returnPressed.connect(self._commit_title_edit)
-        h_layout.addWidget(self._title_edit, 1)
+        title_col.addWidget(self._title_edit)
+
+        self._subtitle_label = QLabel("", self._header)
+        self._subtitle_label.setObjectName("headerSubtitle")
+        self._subtitle_label.setAlignment(Qt.AlignCenter)
+        title_col.addWidget(self._subtitle_label)
+
+        h_layout.addLayout(title_col, 1)
 
         self._header.installEventFilter(self)
         self._title_label.installEventFilter(self)
+        self._subtitle_label.installEventFilter(self)
         self._title_edit.installEventFilter(self)
+
+        right_controls = QHBoxLayout()
+        right_controls.setContentsMargins(0, 0, 0, 0)
+        right_controls.setSpacing(2)
 
         self._update_btn = self._make_header_btn("")
         self._update_btn.clicked.connect(self.open_update_dialog)
         self._update_btn.hide()
-        h_layout.addWidget(self._update_btn)
+        right_controls.addWidget(self._update_btn)
 
-        self._summary_btn = self._make_header_btn("每日 / 每周任务总结 (Ctrl+D)")
-        self._summary_btn.clicked.connect(self.open_summary)
-        h_layout.addWidget(self._summary_btn)
+        from noteanchor.ui.progress_tube import HeaderGlassTubePill
 
-        self._search_btn = self._make_header_btn("快速搜索 / 查看提醒汇总 (Ctrl+F)")
-        self._search_btn.clicked.connect(self.toggle_search)
-        h_layout.addWidget(self._search_btn)
+        self._tube_btn = HeaderGlassTubePill(self._header)
+        self._tube_btn.clicked.connect(self._on_open_progress_tube)
+        right_controls.addWidget(self._tube_btn)
 
-        self._mode_btn = self._make_header_btn()
-        self._mode_btn.clicked.connect(self._on_cycle_window_mode)
-        h_layout.addWidget(self._mode_btn)
-
-        self._lock_btn = self._make_header_btn()
-        self._lock_btn.clicked.connect(self._on_toggle_lock)
-        h_layout.addWidget(self._lock_btn)
-
-        self._color_btn = self._make_header_btn("更换便签配色")
-        self._color_btn.clicked.connect(self._on_open_color_picker)
-        h_layout.addWidget(self._color_btn)
-
-        self._menu_btn = self._make_header_btn("更多设置与备份")
+        self._menu_btn = self._make_header_btn("更多设置与功能（搜索 / 总结 / 配色 / 液柱管）")
         self._menu_btn.clicked.connect(self._on_open_settings_menu)
-        h_layout.addWidget(self._menu_btn)
+        right_controls.addWidget(self._menu_btn)
 
         self._close_btn = self._make_header_btn("隐藏到顶部托盘 (Ctrl+H)")
         self._close_btn.setObjectName("headerCloseBtn")
         self._close_btn.clicked.connect(self.hide_to_tray)
-        h_layout.addWidget(self._close_btn)
+        right_controls.addWidget(self._close_btn)
 
+        h_layout.addLayout(right_controls, 0)
         card_layout.addWidget(self._header)
+
+        # Inner horizontal pill tab strip (unified inside card, zero protruding seam)
+        self._tab_rail = TabRail(self._card)
+        self._tab_rail.tab_selected.connect(self._on_tab_selected)
+        self._tab_rail.add_tab_requested.connect(self._on_add_tab)
+        self._tab_rail.rename_tab_requested.connect(self._on_rename_tab_dialog)
+        self._tab_rail.change_color_requested.connect(self._on_change_tab_color)
+        self._tab_rail.move_tab_requested.connect(self._on_move_tab)
+        self._tab_rail.tabs_reordered.connect(self._on_reorder_tabs)
+        self._tab_rail.delete_tab_requested.connect(self._on_delete_tab)
+        card_layout.addWidget(self._tab_rail)
 
         # Collapsible info/warning banner (recovery / Wayland hint)
         self._notice_bar = QFrame(self._card)
@@ -763,8 +773,14 @@ class MainWindow(QWidget):
             else base_palette
         )
 
-        self._tab_rail.set_tabs(tabs, tab.id)
+        self._tab_rail.set_tabs(tabs, tab.id, palette=palette)
+        self._tube_btn.setVisible(self._state.settings.show_progress_tube)
+        self._tube_btn.set_snapshot(
+            build_progress_tube_snapshot(self._state, mode=self._progress_tube_mode),
+            is_dark=palette.is_dark,
+        )
         self._title_label.setText(tab.title)
+        self._subtitle_label.setText(self._build_header_subtitle(tab))
 
         self._card.setStyleSheet(
             build_card_stylesheet(
@@ -792,17 +808,6 @@ class MainWindow(QWidget):
         else:
             self._update_btn.hide()
 
-        self._summary_btn.setIcon(svg_icon("summary", icon_color, 15))
-        self._summary_btn.setIconSize(QSize(15, 15))
-
-        self._search_btn.setIcon(
-            svg_icon("search", active_color if self._search_open else icon_color, 15)
-        )
-        self._search_btn.setIconSize(QSize(15, 15))
-        self._search_btn.setProperty("active", self._search_open)
-        self._search_btn.style().unpolish(self._search_btn)
-        self._search_btn.style().polish(self._search_btn)
-
         mode = self._window_mgr.effective_mode(self._state.settings.window_mode)
         if not self._window_mgr.supports_desktop_anchor:
             self._mode_btn.setIcon(svg_icon("pin", active_color if mode == "pinned" else icon_color, 15))
@@ -825,19 +830,6 @@ class MainWindow(QWidget):
         self._mode_btn.setIconSize(QSize(15, 15))
         self._mode_btn.style().unpolish(self._mode_btn)
         self._mode_btn.style().polish(self._mode_btn)
-
-        locked = self._state.settings.locked
-        self._lock_btn.setIcon(
-            svg_icon("lock" if locked else "unlock", active_color if locked else icon_color, 15)
-        )
-        self._lock_btn.setIconSize(QSize(15, 15))
-        self._lock_btn.setProperty("active", locked)
-        self._lock_btn.setToolTip("已锁定窗口位置（点击解锁）" if locked else "点击锁定窗口位置，防止误拖")
-        self._lock_btn.style().unpolish(self._lock_btn)
-        self._lock_btn.style().polish(self._lock_btn)
-
-        self._color_btn.setIcon(svg_icon("palette", icon_color, 15))
-        self._color_btn.setIconSize(QSize(15, 15))
 
         self._menu_btn.setIcon(svg_icon("menu", icon_color, 15))
         self._menu_btn.setIconSize(QSize(15, 15))
@@ -1478,6 +1470,84 @@ class MainWindow(QWidget):
         self._save()
         self._refresh_all()
 
+    def _build_header_subtitle(self, tab: NoteTab) -> str:
+        if tab.tab_type != "todo":
+            return "Markdown 笔记 · Ctrl+E 预览"
+        today_str = today_local_str()
+        items = tab.active_items()
+        today_items = [it for it in items if not it.is_scheduled_future(today_str)]
+        done = sum(1 for it in today_items if it.completed)
+        total = len(today_items)
+        if total == 0:
+            return "暂无待办，回车快速添加"
+        parts = [f"{done}/{total} 已完成"]
+        urgent = sum(1 for it in today_items if not it.completed and it.priority == "urgent")
+        important = sum(
+            1 for it in today_items if not it.completed and it.priority == "important"
+        )
+        if urgent:
+            parts.append(f"{urgent} 项紧急")
+        if important:
+            parts.append(f"{important} 项重要")
+        return " · ".join(parts)
+
+    def progress_tube_widget(self):
+        return self._tube_btn
+
+    def set_show_progress_tube(self, enabled: bool) -> None:
+        self._state.settings.show_progress_tube = bool(enabled)
+        self._save()
+        self._tube_btn.setVisible(self._state.settings.show_progress_tube)
+        if self._state.settings.show_progress_tube:
+            palette = self._active_palette()
+            self._tube_btn.set_snapshot(
+                build_progress_tube_snapshot(self._state, mode=self._progress_tube_mode),
+                is_dark=palette.is_dark,
+            )
+
+    def _on_progress_tube_mode_changed(self, mode: str) -> None:
+        self._progress_tube_mode = "7d" if mode == "7d" else "today"
+        palette = self._active_palette()
+        self._tube_btn.set_snapshot(
+            build_progress_tube_snapshot(self._state, mode=self._progress_tube_mode),
+            is_dark=palette.is_dark,
+        )
+
+    def _active_palette(self):
+        tab = self._current_tab()
+        base_palette = get_palette(tab.color)
+        skin_path = self._storage.resolve_skin_path(self._state.settings.skin_image)
+        if not skin_path:
+            return base_palette
+        has_skin, detected_tone = self._card.set_skin(
+            skin_path,
+            tone_mode=self._state.settings.skin_tone,
+            overlay=self._state.settings.skin_overlay,
+        )
+        return (
+            resolve_skin_palette(
+                base_palette,
+                skin_tone=self._state.settings.skin_tone,
+                detected_tone=detected_tone,
+            )
+            if has_skin
+            else base_palette
+        )
+
+    def _on_open_progress_tube(self) -> None:
+        from noteanchor.ui.progress_tube import GlassTubePopup
+
+        popup = GlassTubePopup(
+            lambda mode: build_progress_tube_snapshot(self._state, mode=mode),
+            initial_mode=self._progress_tube_mode,
+            palette=self._active_palette(),
+            parent=self,
+        )
+        popup.mode_changed.connect(self._on_progress_tube_mode_changed)
+        popup.tab_jump_requested.connect(self._on_tab_selected)
+        anchor = self._tube_btn if self._tube_btn.isVisible() else self._menu_btn
+        popup.popup_near(anchor)
+
     def _on_open_color_picker(self) -> None:
         tab = self._current_tab()
         has_skin = self._storage.resolve_skin_path(self._state.settings.skin_image) is not None
@@ -1496,10 +1566,10 @@ class MainWindow(QWidget):
         popup.skin_overlay_changed.connect(self._on_skin_overlay_preview)
         popup.skin_overlay_committed.connect(self._on_skin_overlay_commit)
         popup.adjustSize()
-        pos = self._color_btn.mapToGlobal(
-            QPoint(self._color_btn.width() - popup.width(), self._color_btn.height() + 4)
+        pos = self._menu_btn.mapToGlobal(
+            QPoint(self._menu_btn.width() - popup.width(), self._menu_btn.height() + 4)
         )
-        screen = QApplication.screenAt(self._color_btn.mapToGlobal(QPoint(0, 0)))
+        screen = QApplication.screenAt(self._menu_btn.mapToGlobal(QPoint(0, 0)))
         if screen is not None:
             avail = screen.availableGeometry()
             pos.setX(max(avail.left() + 8, min(pos.x(), avail.right() - popup.width() - 8)))
@@ -1570,8 +1640,23 @@ class MainWindow(QWidget):
     def _on_open_settings_menu(self) -> None:
         menu = QMenu(self)
 
+        act_search = menu.addAction(svg_icon("search", "#4F7DF3", 15), "快速搜索 / 提醒汇总 (Ctrl+F)")
+        act_search.triggered.connect(self.toggle_search)
         act_summary = menu.addAction(svg_icon("summary", "#4F7DF3", 15), "每日 / 每周总结 (Ctrl+D)")
         act_summary.triggered.connect(self.open_summary)
+        act_palette = menu.addAction(svg_icon("palette", "#4F7DF3", 15), "更换配色与图片皮肤...")
+        act_palette.triggered.connect(lambda: QTimer.singleShot(0, self._on_open_color_picker))
+        menu.addSeparator()
+
+        tube_act = QAction("显示玻璃液柱管", menu, checkable=True)
+        tube_act.setChecked(self._state.settings.show_progress_tube)
+        tube_act.toggled.connect(self.set_show_progress_tube)
+        menu.addAction(tube_act)
+
+        lock_act = QAction("锁定窗口位置", menu, checkable=True)
+        lock_act.setChecked(self._state.settings.locked)
+        lock_act.toggled.connect(lambda _c: self._on_toggle_lock())
+        menu.addAction(lock_act)
         menu.addSeparator()
 
         # Opacity slider embedded in menu
@@ -1710,7 +1795,7 @@ class MainWindow(QWidget):
 
     def _update_header_metrics(self, font_size: int) -> None:
         header_font = min(18, font_size + 1)
-        self._header.setFixedHeight(max(38, header_font + 22))
+        self._header.setFixedHeight(max(50, header_font + 34))
 
     def _reposition_zoom_badge(self) -> None:
         if not self._zoom_badge.isVisible():
@@ -2029,7 +2114,7 @@ class MainWindow(QWidget):
             if event.type() == QEvent.FocusOut:
                 self._commit_title_edit()
                 return False
-        if obj in (self._header, self._title_label):
+        if obj in (self._header, self._title_label, self._subtitle_label):
             if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
                 if not self._state.settings.locked:
                     if (
