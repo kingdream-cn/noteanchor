@@ -166,6 +166,12 @@ class _X11Helper:
             lib.XFlush.argtypes = [ctypes.c_void_p]
             lib.XFlush.restype = ctypes.c_int
 
+            lib.XRaiseWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+            lib.XRaiseWindow.restype = ctypes.c_int
+
+            lib.XLowerWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+            lib.XLowerWindow.restype = ctypes.c_int
+
             lib.XCloseDisplay.argtypes = [ctypes.c_void_p]
             lib.XCloseDisplay.restype = ctypes.c_int
 
@@ -176,6 +182,34 @@ class _X11Helper:
     @property
     def available(self) -> bool:
         return self._lib is not None
+
+    def _send_client_message(
+        self,
+        display,
+        root: int,
+        win_id: int,
+        msg_type: int,
+        l0: int,
+        l1: int = 0,
+        l2: int = 0,
+        l3: int = 0,
+        l4: int = 0,
+    ) -> None:
+        ev = _XEvent()
+        ev.xclient.type = _CLIENT_MESSAGE
+        ev.xclient.serial = 0
+        ev.xclient.send_event = 1
+        ev.xclient.display = display
+        ev.xclient.window = win_id
+        ev.xclient.message_type = msg_type
+        ev.xclient.format = 32
+        ev.xclient.data.l[0] = l0
+        ev.xclient.data.l[1] = l1
+        ev.xclient.data.l[2] = l2
+        ev.xclient.data.l[3] = l3
+        ev.xclient.data.l[4] = l4
+        mask = _SUBSTRUCTURE_REDIRECT_MASK | _SUBSTRUCTURE_NOTIFY_MASK
+        self._lib.XSendEvent(display, root, 0, mask, ctypes.byref(ev))
 
     def send_wm_state(
         self,
@@ -196,23 +230,61 @@ class _X11Helper:
             atom2 = self._lib.XInternAtom(display, atom2_name, 0) if atom2_name else 0
             if not net_wm_state or not atom1:
                 return False
+            self._send_client_message(display, root, win_id, net_wm_state, action, atom1, atom2, 1, 0)
+            self._lib.XFlush(display)
+            return True
+        except Exception:
+            return False
+        finally:
+            self._lib.XCloseDisplay(display)
 
-            ev = _XEvent()
-            ev.xclient.type = _CLIENT_MESSAGE
-            ev.xclient.serial = 0
-            ev.xclient.send_event = 1
-            ev.xclient.display = display
-            ev.xclient.window = win_id
-            ev.xclient.message_type = net_wm_state
-            ev.xclient.format = 32
-            ev.xclient.data.l[0] = action
-            ev.xclient.data.l[1] = atom1
-            ev.xclient.data.l[2] = atom2
-            ev.xclient.data.l[3] = 1  # Normal application source indication
-            ev.xclient.data.l[4] = 0
+    def raise_above_normal(self, win_id: int) -> bool:
+        """Atomically remove _NET_WM_STATE_BELOW, activate (source=2), and XRaiseWindow."""
+        if self._lib is None or not win_id:
+            return False
+        display = self._lib.XOpenDisplay(None)
+        if not display:
+            return False
+        try:
+            root = self._lib.XDefaultRootWindow(display)
+            net_wm_state = self._lib.XInternAtom(display, b"_NET_WM_STATE", 0)
+            below = self._lib.XInternAtom(display, b"_NET_WM_STATE_BELOW", 0)
+            active = self._lib.XInternAtom(display, b"_NET_ACTIVE_WINDOW", 0)
+            if net_wm_state and below:
+                self._send_client_message(
+                    display, root, win_id, net_wm_state, _NET_WM_STATE_REMOVE, below, 0, 2, 0
+                )
+            if active:
+                self._send_client_message(display, root, win_id, active, 2, 0, 0, 0, 0)
+            self._lib.XRaiseWindow(display, win_id)
+            self._lib.XFlush(display)
+            return True
+        except Exception:
+            return False
+        finally:
+            self._lib.XCloseDisplay(display)
 
-            mask = _SUBSTRUCTURE_REDIRECT_MASK | _SUBSTRUCTURE_NOTIFY_MASK
-            self._lib.XSendEvent(display, root, 0, mask, ctypes.byref(ev))
+    def sink_below_normal(self, win_id: int) -> bool:
+        """Atomically remove ABOVE, add BELOW, and XLowerWindow."""
+        if self._lib is None or not win_id:
+            return False
+        display = self._lib.XOpenDisplay(None)
+        if not display:
+            return False
+        try:
+            root = self._lib.XDefaultRootWindow(display)
+            net_wm_state = self._lib.XInternAtom(display, b"_NET_WM_STATE", 0)
+            above = self._lib.XInternAtom(display, b"_NET_WM_STATE_ABOVE", 0)
+            below = self._lib.XInternAtom(display, b"_NET_WM_STATE_BELOW", 0)
+            if net_wm_state and above:
+                self._send_client_message(
+                    display, root, win_id, net_wm_state, _NET_WM_STATE_REMOVE, above, 0, 2, 0
+                )
+            if net_wm_state and below:
+                self._send_client_message(
+                    display, root, win_id, net_wm_state, _NET_WM_STATE_ADD, below, 0, 2, 0
+                )
+            self._lib.XLowerWindow(display, win_id)
             self._lib.XFlush(display)
             return True
         except Exception:
@@ -299,3 +371,39 @@ class WindowLayerManager:
             self._x11.send_wm_state(win_id, _NET_WM_STATE_REMOVE, b"_NET_WM_STATE_STICKY")
 
         return mode
+
+    def set_desktop_raised(self, widget: QWidget, raised: bool) -> bool:
+        """Temporarily raise a desktop-anchored X11 window on focus, or sink it back on blur."""
+        if not self.supports_desktop_anchor or self._x11 is None:
+            return False
+
+        win_id = int(widget.winId())
+        if not win_id:
+            return False
+
+        if raised:
+            if hasattr(self._x11, "raise_above_normal"):
+                self._x11.raise_above_normal(win_id)
+            else:
+                self._x11.send_wm_state(win_id, _NET_WM_STATE_REMOVE, b"_NET_WM_STATE_BELOW")
+            widget.raise_()
+        else:
+            if hasattr(self._x11, "sink_below_normal"):
+                self._x11.sink_below_normal(win_id)
+            else:
+                self._x11.send_wm_state(win_id, _NET_WM_STATE_REMOVE, b"_NET_WM_STATE_ABOVE")
+                self._x11.send_wm_state(win_id, _NET_WM_STATE_ADD, b"_NET_WM_STATE_BELOW")
+            widget.lower()
+        return True
+
+    def raise_window_x11(self, widget: QWidget) -> bool:
+        """Follow-up raise on the same X11 connection after Mutter re-layers the window."""
+        if not self.supports_desktop_anchor or self._x11 is None:
+            return False
+        win_id = int(widget.winId())
+        if not win_id:
+            return False
+        if hasattr(self._x11, "raise_above_normal"):
+            self._x11.raise_above_normal(win_id)
+        widget.raise_()
+        return True

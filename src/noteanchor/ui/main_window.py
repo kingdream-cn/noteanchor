@@ -87,6 +87,21 @@ class _UpdateCheckBridge(QObject):
     finished = pyqtSignal(object, object, bool)  # (UpdateInfo | None, error | None, is_manual)
 
 
+class _DesktopRaiseClickFilter(QObject):
+    """Raises a desktop-anchored window whenever any widget inside it receives a mouse press."""
+
+    def __init__(self, target_window: QWidget, on_click) -> None:
+        super().__init__(target_window)
+        self._target = target_window
+        self._on_click = on_click
+
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.MouseButtonPress and isinstance(obj, QWidget):
+            if obj is self._target or self._target.isAncestorOf(obj):
+                self._on_click()
+        return False
+
+
 class _SkinnedCardFrame(QFrame):
     """Main card frame that paints an optional cached cover wallpaper + readability veil."""
 
@@ -112,37 +127,51 @@ class _SkinnedCardFrame(QFrame):
         overlay: float,
     ) -> Tuple[bool, str]:
         if path is None or not path.is_file():
+            changed = self._source_image is not None or self._skin_path is not None
             self._skin_path = None
             self._source_image = None
             self._scaled_pixmap = None
             self._scaled_size = QSize()
             self._detected_tone = "light"
-            self.update()
+            if changed:
+                self.update()
             return (False, "light")
 
+        image_changed = False
         if path != self._skin_path or self._source_image is None:
             img = QImage(str(path))
             if img.isNull():
+                changed = self._source_image is not None or self._skin_path is not None
                 self._skin_path = None
                 self._source_image = None
                 self._scaled_pixmap = None
                 self._scaled_size = QSize()
                 self._detected_tone = "light"
-                self.update()
+                if changed:
+                    self.update()
                 return (False, "light")
             self._skin_path = path
             self._source_image = img
             self._detected_tone = detect_image_tone(img)
             self._scaled_pixmap = None
             self._scaled_size = QSize()
+            image_changed = True
 
         effective = self._detected_tone if tone_mode == "auto" else tone_mode
-        self._effective_dark = effective == "dark"
-        self._overlay = max(MIN_SKIN_OVERLAY, min(MAX_SKIN_OVERLAY, float(overlay)))
+        new_effective_dark = effective == "dark"
+        new_overlay = max(MIN_SKIN_OVERLAY, min(MAX_SKIN_OVERLAY, float(overlay)))
+        params_changed = (
+            image_changed
+            or new_effective_dark != self._effective_dark
+            or abs(new_overlay - self._overlay) > 1e-4
+        )
+        self._effective_dark = new_effective_dark
+        self._overlay = new_overlay
         self._border_color = (
             QColor(255, 255, 255, 52) if self._effective_dark else QColor(15, 23, 42, 42)
         )
-        self.update()
+        if params_changed:
+            self.update()
         return (True, self._detected_tone)
 
     def resizeEvent(self, event) -> None:
@@ -473,6 +502,8 @@ class MainWindow(QWidget):
 
         self._search_open = False
         self._progress_tube_mode = "today"
+        self._last_card_style_key: Optional[Tuple[str, bool, int, bool]] = None
+        self._last_opacity: Optional[float] = None
         self._summary_dialog = None
         self._update_dialog = None
         self._available_update: Optional[UpdateInfo] = None
@@ -494,9 +525,23 @@ class MainWindow(QWidget):
         self._zoom_badge_timer.timeout.connect(lambda: self._zoom_badge.hide())
 
         self._zoom_wheel_filter = CtrlWheelZoomFilter(self, self._handle_ctrl_wheel)
+        self._desktop_raise_filter = _DesktopRaiseClickFilter(
+            self, lambda: self._raise_desktop_temporarily(force=True)
+        )
+        self._desktop_temp_raised = False
+        self._desktop_sink_timer = QTimer(self)
+        self._desktop_sink_timer.setSingleShot(True)
+        self._desktop_sink_timer.setInterval(140)
+        self._desktop_sink_timer.timeout.connect(self._maybe_sink_desktop_window)
+        self._desktop_raise_followup_timer = QTimer(self)
+        self._desktop_raise_followup_timer.setSingleShot(True)
+        self._desktop_raise_followup_timer.setInterval(35)
+        self._desktop_raise_followup_timer.timeout.connect(self._on_desktop_raise_followup)
         qt_app = QApplication.instance()
         if qt_app is not None:
             qt_app.installEventFilter(self._zoom_wheel_filter)
+            qt_app.installEventFilter(self._desktop_raise_filter)
+            qt_app.applicationStateChanged.connect(self._on_application_state_changed)
 
         self.setWindowTitle(APP_DISPLAY_NAME)
         self.setWindowIcon(app_icon(64))
@@ -748,8 +793,11 @@ class MainWindow(QWidget):
             self._state.settings.active_tab_id = tab.id
         return tab
 
-    def _save(self) -> None:
-        self._storage.save(self._state)
+    def _save(self, *, async_io: bool = False) -> None:
+        if async_io:
+            self._storage.save_async(self._state)
+        else:
+            self._storage.save(self._state)
         self.state_mutated.emit()
 
     def _refresh_all(self) -> None:
@@ -782,16 +830,21 @@ class MainWindow(QWidget):
         self._title_label.setText(tab.title)
         self._subtitle_label.setText(self._build_header_subtitle(tab))
 
-        self._card.setStyleSheet(
-            build_card_stylesheet(
-                palette,
-                self._state.settings.font_size,
-                has_custom_skin=has_skin,
+        style_key = (palette.key, palette.is_dark, self._state.settings.font_size, has_skin)
+        if style_key != self._last_card_style_key:
+            self._card.setStyleSheet(
+                build_card_stylesheet(
+                    palette,
+                    self._state.settings.font_size,
+                    has_custom_skin=has_skin,
+                )
             )
-        )
-        self._todo_view.repolish_controls()
-        self._update_header_metrics(self._state.settings.font_size)
-        self.setWindowOpacity(self._state.settings.opacity)
+            self._todo_view.repolish_controls()
+            self._update_header_metrics(self._state.settings.font_size)
+            self._last_card_style_key = style_key
+        if self._last_opacity != self._state.settings.opacity:
+            self._last_opacity = self._state.settings.opacity
+            self.setWindowOpacity(self._state.settings.opacity)
 
         # Header icons tinted cleanly for current light/dark palette
         icon_color = palette.muted if not palette.is_dark else "#B6C2D9"
@@ -818,7 +871,9 @@ class MainWindow(QWidget):
         elif mode == "desktop":
             self._mode_btn.setIcon(svg_icon("anchor", active_color, 15))
             self._mode_btn.setProperty("active", False)
-            self._mode_btn.setToolTip("当前：贴在桌面底层（点击切换为悬浮置顶）")
+            self._mode_btn.setToolTip(
+                "当前：贴在桌面底层（点击窗口自动浮起浏览，点别处自动沉底；点此切换为悬浮置顶）"
+            )
         elif mode == "pinned":
             self._mode_btn.setIcon(svg_icon("pin", active_color, 15))
             self._mode_btn.setProperty("active", True)
@@ -899,7 +954,62 @@ class MainWindow(QWidget):
             s.height = geo.height()
             self._storage.save(self._state)
 
+    def _is_desktop_anchor_active(self) -> bool:
+        return (
+            self._window_mgr.effective_mode(self._state.settings.window_mode) == "desktop"
+            and self._window_mgr.supports_desktop_anchor
+        )
+
+    def _raise_desktop_temporarily(self, *, force: bool = False) -> None:
+        self._desktop_sink_timer.stop()
+        if not self._is_desktop_anchor_active():
+            return
+        if force or not self._desktop_temp_raised:
+            self._desktop_temp_raised = True
+            self._window_mgr.set_desktop_raised(self, True)
+            self._desktop_raise_followup_timer.start(35)
+
+    def _on_desktop_raise_followup(self) -> None:
+        if self._desktop_temp_raised and self._is_desktop_anchor_active() and self.isVisible():
+            self._window_mgr.raise_window_x11(self)
+
+    def _schedule_desktop_sink(self) -> None:
+        if self._desktop_temp_raised and self._is_desktop_anchor_active():
+            self._desktop_sink_timer.start()
+
+    def _maybe_sink_desktop_window(self) -> None:
+        if not self._desktop_temp_raised or self._force_quit or not self.isVisible():
+            return
+        if not self._is_desktop_anchor_active():
+            self._desktop_raise_followup_timer.stop()
+            self._desktop_temp_raised = False
+            return
+        qt_app = QApplication.instance()
+        if qt_app is not None and (
+            qt_app.activeWindow() is not None
+            or qt_app.activePopupWidget() is not None
+            or qt_app.activeModalWidget() is not None
+        ):
+            return
+        self._desktop_raise_followup_timer.stop()
+        self._desktop_temp_raised = False
+        self._window_mgr.set_desktop_raised(self, False)
+
+    def _on_application_state_changed(self, app_state) -> None:
+        if app_state == Qt.ApplicationInactive:
+            self._schedule_desktop_sink()
+
+    def changeEvent(self, event) -> None:
+        if event.type() == QEvent.WindowActivate:
+            self._raise_desktop_temporarily()
+        elif event.type() == QEvent.WindowDeactivate:
+            self._schedule_desktop_sink()
+        super().changeEvent(event)
+
     def apply_window_mode(self, mode: Optional[str] = None, *, persist: bool = True) -> None:
+        self._desktop_sink_timer.stop()
+        self._desktop_raise_followup_timer.stop()
+        self._desktop_temp_raised = False
         requested = mode if mode is not None else self._state.settings.window_mode
         effective = self._window_mgr.effective_mode(requested)
         self._state.settings.window_mode = effective
@@ -911,30 +1021,39 @@ class MainWindow(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        QTimer.singleShot(60, lambda: self._window_mgr.apply(self, self._state.settings.window_mode))
+        QTimer.singleShot(
+            60,
+            lambda: (
+                self._window_mgr.apply(self, self._state.settings.window_mode)
+                if not self._desktop_temp_raised and not self._force_quit and self.isVisible()
+                else None
+            ),
+        )
 
     def show_and_focus(self) -> None:
         if not self.isVisible():
             self.show()
             self._restore_geometry()
-        if self._state.settings.window_mode == "desktop" and self._window_mgr.supports_desktop_anchor:
-            # Temporarily promote to pinned so the user can type immediately when summoned from tray/CLI.
-            self.apply_window_mode("pinned")
+        if self._is_desktop_anchor_active():
+            self._raise_desktop_temporarily()
         self.raise_()
         self.activateWindow()
 
     def hide_to_tray(self) -> None:
         """Flush pending note/zoom/geometry state and hide window to system tray."""
+        self._desktop_sink_timer.stop()
+        self._desktop_raise_followup_timer.stop()
+        self._desktop_temp_raised = False
         self._note_view.flush_pending()
         self._flush_pending_zoom_save()
         self._persist_geometry()
+        self._storage.flush()
         self.hide()
 
     def toggle_visibility(self) -> None:
         if self.isVisible():
-            if self._state.settings.window_mode == "desktop" and self._window_mgr.supports_desktop_anchor:
-                # If buried on desktop layer, bring it up to pinned first; next toggle hides it.
-                self.apply_window_mode("pinned")
+            if self._is_desktop_anchor_active() and not self._desktop_temp_raised:
+                self._raise_desktop_temporarily()
                 self.raise_()
                 self.activateWindow()
             else:
@@ -942,7 +1061,14 @@ class MainWindow(QWidget):
         else:
             self.show()
             self._restore_geometry()
-            QTimer.singleShot(60, lambda: self._window_mgr.apply(self, self._state.settings.window_mode))
+            QTimer.singleShot(
+                60,
+                lambda: (
+                    self._window_mgr.apply(self, self._state.settings.window_mode)
+                    if not self._desktop_temp_raised and not self._force_quit and self.isVisible()
+                    else None
+                ),
+            )
             self.raise_()
             self.activateWindow()
 
@@ -1193,8 +1319,8 @@ class MainWindow(QWidget):
             )
         )
         tab.updated_at = ts
-        self._save()
         self._refresh_all()
+        self._save(async_io=True)
 
     def _on_change_todo_priority(self, item_id: str, priority: str) -> None:
         tab = self._current_tab()
@@ -1208,8 +1334,8 @@ class MainWindow(QWidget):
         item.priority = prio
         item.updated_at = ts
         tab.updated_at = ts
-        self._save()
         self._refresh_all()
+        self._save(async_io=True)
 
     def _on_move_todo_day(self, item_id: str, to_tomorrow: bool) -> None:
         self._on_schedule_todo_date(item_id, self._tomorrow_ymd() if to_tomorrow else None)
@@ -1234,8 +1360,8 @@ class MainWindow(QWidget):
         if tab.tab_type != "todo":
             return
         if tab.reorder_active_items(ordered_ids):
-            self._save()
             self._refresh_all()
+            self._save(async_io=True)
 
     def _on_toggle_todo(self, item_id: str, completed: bool) -> None:
         tab = self._current_tab()
@@ -1262,8 +1388,8 @@ class MainWindow(QWidget):
                 self._state.record_progress_update(tab, item)
         item.updated_at = ts
         tab.updated_at = ts
-        self._save()
         self._refresh_all()
+        self._save(async_io=True)
 
     def _apply_progress_update(
         self, tab: NoteTab, item: TodoItem, new_progress: ProgressConfig
@@ -1284,8 +1410,8 @@ class MainWindow(QWidget):
                 self._state.unrecord_completion(item.id)
         item.updated_at = ts
         tab.updated_at = ts
-        self._save()
         self._refresh_all()
+        self._save(async_io=True)
 
     def _on_configure_progress(self, item_id: str) -> None:
         tab = self._current_tab()
@@ -1351,8 +1477,8 @@ class MainWindow(QWidget):
         item.updated_at = ts
         tab.updated_at = ts
         self._state.update_logged_item_text(item.id, new_text)
-        self._save()
         self._refresh_all()
+        self._save(async_io=True)
 
     def _on_edit_todo_note(self, item_id: str, new_note: str) -> None:
         tab = self._current_tab()
@@ -1367,8 +1493,8 @@ class MainWindow(QWidget):
         item.updated_at = ts
         tab.updated_at = ts
         self._state.update_logged_item_note(item.id, cleaned)
-        self._save()
         self._refresh_all()
+        self._save(async_io=True)
 
     def _on_configure_reminder(self, item_id: str) -> None:
         tab = self._current_tab()
@@ -1396,8 +1522,8 @@ class MainWindow(QWidget):
         item.deleted_at = ts
         item.updated_at = ts
         tab.updated_at = ts
-        self._save()
         self._refresh_all()
+        self._save(async_io=True)
         short = (deleted_text[:12] + "…") if len(deleted_text) > 13 else deleted_text
         label = f"已删除「{short}」" if short else "已删除 1 条任务"
         self._show_undo_bar(tab.id, [item.id], label)
@@ -1413,8 +1539,8 @@ class MainWindow(QWidget):
                 deleted_ids.append(item.id)
         if deleted_ids:
             tab.updated_at = ts
-            self._save()
             self._refresh_all()
+            self._save(async_io=True)
             self._show_undo_bar(tab.id, deleted_ids, f"已清理 {len(deleted_ids)} 项已完成任务")
 
     def _show_undo_bar(self, tab_id: str, item_ids: List[str], message: str) -> None:
@@ -1441,8 +1567,8 @@ class MainWindow(QWidget):
             return
         if tab.restore_items(item_ids) > 0:
             self._state.settings.active_tab_id = tab.id
-            self._save()
             self._refresh_all()
+            self._save(async_io=True)
 
     def _on_note_content_changed(self, content: str) -> None:
         tab = self._current_tab()
@@ -1496,7 +1622,6 @@ class MainWindow(QWidget):
 
     def set_show_progress_tube(self, enabled: bool) -> None:
         self._state.settings.show_progress_tube = bool(enabled)
-        self._save()
         self._tube_btn.setVisible(self._state.settings.show_progress_tube)
         if self._state.settings.show_progress_tube:
             palette = self._active_palette()
@@ -1504,6 +1629,7 @@ class MainWindow(QWidget):
                 build_progress_tube_snapshot(self._state, mode=self._progress_tube_mode),
                 is_dark=palette.is_dark,
             )
+        self._save(async_io=True)
 
     def _on_progress_tube_mode_changed(self, mode: str) -> None:
         self._progress_tube_mode = "7d" if mode == "7d" else "today"
@@ -1836,6 +1962,7 @@ class MainWindow(QWidget):
         )
         self._todo_view.repolish_controls()
         self._update_header_metrics(font_size)
+        self._last_card_style_key = (palette.key, palette.is_dark, font_size, has_skin)
         self._todo_view.set_font_size(font_size)
         self._note_view.set_font_size(font_size)
         if self._zoom_badge.isVisible():
@@ -2222,9 +2349,18 @@ class MainWindow(QWidget):
 
     def prepare_quit(self) -> None:
         self._force_quit = True
+        self._desktop_sink_timer.stop()
+        self._desktop_raise_followup_timer.stop()
         qt_app = QApplication.instance()
-        if qt_app is not None and self._zoom_wheel_filter is not None:
-            qt_app.removeEventFilter(self._zoom_wheel_filter)
+        if qt_app is not None:
+            if self._zoom_wheel_filter is not None:
+                qt_app.removeEventFilter(self._zoom_wheel_filter)
+            if self._desktop_raise_filter is not None:
+                qt_app.removeEventFilter(self._desktop_raise_filter)
+            try:
+                qt_app.applicationStateChanged.disconnect(self._on_application_state_changed)
+            except TypeError:
+                pass
         if self._update_dialog is not None:
             try:
                 self._update_dialog.close()

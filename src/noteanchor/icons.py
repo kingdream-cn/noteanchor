@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Dict, Tuple
+
 from PyQt5.QtCore import QByteArray, QRectF, Qt
 from PyQt5.QtGui import QIcon, QPainter, QPixmap
 from PyQt5.QtSvg import QSvgRenderer
@@ -184,7 +186,24 @@ def app_icon(size: int = 64) -> QIcon:
     return icon
 
 
+_ICON_PIXMAP_CACHE: Dict[Tuple[str, str, int], QPixmap] = {}
+_MAX_ICON_CACHE = 128
+
+
+def clear_icon_cache() -> None:
+    _ICON_PIXMAP_CACHE.clear()
+
+
 def svg_icon(name: str, color: str = "#475569", size: int = 18) -> QIcon:
+    sz = int(size)
+    key = (name, color, sz)
+    cached = _ICON_PIXMAP_CACHE.get(key)
+    if cached is not None:
+        return QIcon(cached)
     template = _ICON_TEMPLATES[name]
     svg_xml = template.format(color=color)
-    return QIcon(render_svg_pixmap(svg_xml, size))
+    pixmap = render_svg_pixmap(svg_xml, sz)
+    if len(_ICON_PIXMAP_CACHE) >= _MAX_ICON_CACHE:
+        _ICON_PIXMAP_CACHE.clear()
+    _ICON_PIXMAP_CACHE[key] = pixmap
+    return QIcon(pixmap)

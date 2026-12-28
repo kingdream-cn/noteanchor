@@ -55,6 +55,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.5.7" date="2026-12-28">
+      <description>
+        <p>Eliminate checkbox toggle lag via coalesced non-blocking atomic disk writes, bounded SVG icon caching, skipped redundant QSS/skin/tab-strip rebuilds, and single-frame coalesced list redraws with scroll preservation. Also add smart X11 desktop-anchor focus behavior: clicking anywhere on NoteAnchor temporarily raises it above overlapping normal windows for full viewing and automatically sinks it back on blur.</p>
+        <p xml:lang="zh_CN">彻底消除勾选待办卡顿（异步合并原子写盘 + SVG 图标缓存 + 跳过重复 QSS/皮肤/标签重建 + 合并单帧重绘与滚动位置保持）；同时优化 X11 贴桌面底层模式交互：点击软件任意位置自动临时浮起看全，点击其他窗口或桌面空白处自动沉回桌面底（弹窗/菜单期间不误沉，不改动置顶设置）。</p>
+      </description>
+    </release>
     <release version="0.5.6" date="2026-12-27">
       <description>
         <p>Adopt a unified single-card layout with symmetrical 14px corners, an inner horizontal pill tab strip, a calm centered two-line header with status subtitle, a unified quick-add bar, hover-revealed task row actions, and a toggleable pure-QPainter glass test-tube progress pill paired with a lazy-loaded detail popup (Today/7-day switch, graduation scale, and per-tab breakdown).</p>

@@ -211,3 +211,94 @@ def test_strong_alert_uses_system_move_on_wayland(monkeypatch) -> None:
     assert calls == [dlg]
     assert dlg._drag_pos is None
     dlg.close()
+
+
+def test_desktop_mode_click_to_raise_and_blur_to_sink(tmp_path: Path, monkeypatch) -> None:
+    app = QApplication.instance() or QApplication([])
+
+    # Wayland never invokes X11 calls on set_desktop_raised
+    wl_mgr = WindowLayerManager(
+        session=detect_session({"XDG_SESSION_TYPE": "wayland", "WAYLAND_DISPLAY": "wayland-0"})
+    )
+    dummy_storage = StateStorage(data_dir=tmp_path / "wl")
+    dummy_state = create_default_state()
+    dummy_storage.save(dummy_state, create_backup=False)
+    wl_win = MainWindow(storage=dummy_storage, state=dummy_state, window_mgr=wl_mgr)
+    assert wl_mgr.set_desktop_raised(wl_win, True) is False
+    wl_win.prepare_quit()
+    wl_win.close()
+
+    # Fake X11 WindowLayerManager recording atomic raise/sink calls
+    class _FakeX11:
+        def __init__(self) -> None:
+            self.available = True
+            self.ops: list[tuple[str, int]] = []
+
+        def send_wm_state(self, win_id, action, atom1, atom2=None) -> bool:
+            return True
+
+        def raise_above_normal(self, win_id: int) -> bool:
+            self.ops.append(("raise", win_id))
+            return True
+
+        def sink_below_normal(self, win_id: int) -> bool:
+            self.ops.append(("sink", win_id))
+            return True
+
+    x11_mgr = WindowLayerManager(session=detect_session({"XDG_SESSION_TYPE": "x11", "DISPLAY": ":0"}))
+    fake_x11 = _FakeX11()
+    x11_mgr._x11 = fake_x11
+
+    storage = StateStorage(data_dir=tmp_path / "x11")
+    state = create_default_state()
+    state.settings.window_mode = "desktop"
+    storage.save(state, create_backup=False)
+
+    win = MainWindow(storage=storage, state=state, window_mgr=x11_mgr)
+    win.show()
+    app.processEvents()
+    fake_x11.ops.clear()
+
+    # 1. Activating window temporarily raises it atomically via raise_above_normal
+    win.changeEvent(QEvent(QEvent.WindowActivate))
+    assert win._desktop_temp_raised is True
+    assert state.settings.window_mode == "desktop"
+    assert [op for op, _ in fake_x11.ops] == ["raise"]
+
+    # 2. Clicking any child widget re-triggers raise even when already temp-raised
+    fake_x11.ops.clear()
+    click = QMouseEvent(
+        QEvent.MouseButtonPress,
+        QPoint(10, 10),
+        win._header.mapToGlobal(QPoint(10, 10)),
+        Qt.LeftButton,
+        Qt.LeftButton,
+        Qt.NoModifier,
+    )
+    app.sendEvent(win._header, click)
+    assert [op for op, _ in fake_x11.ops] == ["raise"]
+
+    # 3. If a popup/window inside the app is active, do NOT sink back
+    fake_x11.ops.clear()
+    monkeypatch.setattr(app, "activePopupWidget", lambda: win)
+    win._maybe_sink_desktop_window()
+    assert win._desktop_temp_raised is True
+    assert fake_x11.ops == []
+
+    # 4. Once focus leaves all app windows/popups, sink back via sink_below_normal
+    monkeypatch.setattr(app, "activePopupWidget", lambda: None)
+    monkeypatch.setattr(app, "activeWindow", lambda: None)
+    monkeypatch.setattr(app, "activeModalWidget", lambda: None)
+    win._maybe_sink_desktop_window()
+    assert win._desktop_temp_raised is False
+    assert [op for op, _ in fake_x11.ops] == ["sink"]
+
+    # 5. Pinned mode never triggers temporary raise/sink
+    win.apply_window_mode("pinned")
+    fake_x11.ops.clear()
+    win.changeEvent(QEvent(QEvent.WindowActivate))
+    assert win._desktop_temp_raised is False
+    assert fake_x11.ops == []
+
+    win.prepare_quit()
+    win.close()

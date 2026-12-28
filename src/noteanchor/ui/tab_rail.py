@@ -143,6 +143,15 @@ class TabButton(QToolButton):
             tip = f"{tab.title}（普通便签）\n左右拖动排序 · 滚轮切换标签"
         self.setToolTip(tip)
 
+    def update_tooltip(self, tab: NoteTab) -> None:
+        self._tab = tab
+        if tab.tab_type == "todo":
+            pending = sum(1 for it in tab.active_items() if not it.completed)
+            tip = f"{tab.title}（待办 · {pending} 项未完成）\n左右拖动排序 · 滚轮切换标签"
+        else:
+            tip = f"{tab.title}（普通便签）\n左右拖动排序 · 滚轮切换标签"
+        self.setToolTip(tip)
+
     def set_drag_dimmed(self, dimmed: bool) -> None:
         if dimmed:
             self.setStyleSheet(
@@ -414,6 +423,7 @@ class TabRail(QFrame):
 
         self._tabs: List[NoteTab] = []
         self._active_tab_id: Optional[str] = None
+        self._last_layout_sig = None
         self._apply_add_btn_style(get_palette("pure"))
 
     def _apply_add_btn_style(self, palette: ThemePalette) -> None:
@@ -440,13 +450,27 @@ class TabRail(QFrame):
         active_tab_id: Optional[str],
         palette: Optional[ThemePalette] = None,
     ) -> None:
-        self._container.cancel_drag()
         self._tabs = list(tabs)
         self._active_tab_id = active_tab_id
+        host = palette or self._host_palette or get_palette("pure")
+        sig = (
+            tuple((t.id, t.title, t.color, t.tab_type) for t in self._tabs),
+            active_tab_id,
+            host.key,
+            host.is_dark,
+        )
+        existing_buttons = self._container._tab_buttons()
+        if sig == self._last_layout_sig and len(existing_buttons) == len(self._tabs):
+            for btn, tab in zip(existing_buttons, self._tabs):
+                btn.update_tooltip(tab)
+            return
+
+        self._container.cancel_drag()
         if palette is not None:
             self._host_palette = palette
             self._apply_add_btn_style(palette)
         host = self._host_palette or get_palette("pure")
+        self._last_layout_sig = sig
 
         while self._tabs_layout.count():
             item = self._tabs_layout.takeAt(0)

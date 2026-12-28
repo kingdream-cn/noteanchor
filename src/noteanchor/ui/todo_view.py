@@ -1145,6 +1145,8 @@ class TodoView(QWidget):
         self._calendar_popup = None
         self._expanded_note_ids: Set[str] = set()
         self._pending_note_edit_item_id: Optional[str] = None
+        self._last_day_ctrl_sig: Optional[Tuple[bool, Optional[str], str, bool]] = None
+        self._last_ctrl_font_size: Optional[int] = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 0)
@@ -1241,6 +1243,9 @@ class TodoView(QWidget):
         self._apply_control_metrics()
 
     def _apply_control_metrics(self) -> None:
+        if self._last_ctrl_font_size == self._font_size:
+            return
+        self._last_ctrl_font_size = self._font_size
         ctrl_h = max(26, self._font_size + 13)
         self._priority_btn.setFixedSize(max(26, ctrl_h), ctrl_h)
         self._day_toggle.setFixedHeight(ctrl_h)
@@ -1256,6 +1261,7 @@ class TodoView(QWidget):
 
     def repolish_controls(self) -> None:
         """Force Qt5 QStyleSheetStyle to refresh cached palettes on persistent controls."""
+        self._last_day_ctrl_sig = None
         for widget in (
             self._quick_add_card,
             self._input,
@@ -1321,6 +1327,11 @@ class TodoView(QWidget):
 
         target = self._target_scheduled_date
         is_future = target is not None
+        sig = (is_future, target, self._palette.key, self._palette.is_dark)
+        if sig == self._last_day_ctrl_sig:
+            return
+        self._last_day_ctrl_sig = sig
+
         self._day_toggle.blockSignals(True)
         self._day_toggle.setChecked(is_future)
         self._day_toggle.setText(format_scheduled_short(target, today))
@@ -1434,6 +1445,9 @@ class TodoView(QWidget):
         palette: ThemePalette,
         font_size: Optional[int] = None,
     ) -> None:
+        same_tab = self._last_tab is not None and self._last_tab.id == tab.id
+        prev_scroll = self._scroll.verticalScrollBar().value() if same_tab else 0
+
         self._last_tab = tab
         self._palette = palette
         if font_size is not None:
@@ -1446,12 +1460,6 @@ class TodoView(QWidget):
         self._pending_note_edit_item_id = None
         rebuilt_rows: Dict[str, TodoRowWidget] = {}
 
-        while self._list_layout.count():
-            child = self._list_layout.takeAt(0)
-            w = child.widget()
-            if w is not None:
-                w.deleteLater()
-
         today = today_local_str()
         tomorrow = self._tomorrow_ymd()
         items = tab.active_items()
@@ -1463,43 +1471,56 @@ class TodoView(QWidget):
             it.scheduled_date and it.scheduled_date > tomorrow for it in tomorrow_items
         )
 
-        if not items:
-            empty = QLabel("还没有任务，在上方敲一行按 Enter 即可记录", self._list_widget)
-            empty.setObjectName("emptyHint")
-            empty.setWordWrap(True)
-            empty.setAlignment(Qt.AlignCenter)
-            empty.setContentsMargins(12, 36, 12, 12)
-            self._list_layout.addWidget(empty)
-        else:
-            for item in today_pending:
-                rebuilt_rows[item.id] = self._add_row(item, palette, "today")
+        self._list_widget.setUpdatesEnabled(False)
+        try:
+            while self._list_layout.count():
+                child = self._list_layout.takeAt(0)
+                w = child.widget()
+                if w is not None:
+                    w.deleteLater()
 
-            if tomorrow_items:
-                arrow = "▾" if self._tomorrow_expanded else "▸"
-                if has_later_future:
-                    header_text = (
-                        f"{arrow} 后续计划（{len(tomorrow_items)}）· 到期零点自动转入今日"
-                    )
-                else:
-                    header_text = (
-                        f"{arrow} 明日计划（{len(tomorrow_items)}）· 次日零点自动转入今日"
-                    )
-                tm_header = QPushButton(header_text, self._list_widget)
-                tm_header.setObjectName("tomorrowHeaderBtn")
-                tm_header.setCursor(Qt.PointingHandCursor)
-                tm_header.clicked.connect(self._toggle_tomorrow_section)
-                self._list_layout.addWidget(tm_header)
+            if not items:
+                empty = QLabel("还没有任务，在上方敲一行按 Enter 即可记录", self._list_widget)
+                empty.setObjectName("emptyHint")
+                empty.setWordWrap(True)
+                empty.setAlignment(Qt.AlignCenter)
+                empty.setContentsMargins(12, 36, 12, 12)
+                self._list_layout.addWidget(empty)
+            else:
+                for item in today_pending:
+                    rebuilt_rows[item.id] = self._add_row(item, palette, "today")
 
-                if self._tomorrow_expanded:
-                    for item in tomorrow_items:
-                        rebuilt_rows[item.id] = self._add_row(item, palette, "tomorrow")
+                if tomorrow_items:
+                    arrow = "▾" if self._tomorrow_expanded else "▸"
+                    if has_later_future:
+                        header_text = (
+                            f"{arrow} 后续计划（{len(tomorrow_items)}）· 到期零点自动转入今日"
+                        )
+                    else:
+                        header_text = (
+                            f"{arrow} 明日计划（{len(tomorrow_items)}）· 次日零点自动转入今日"
+                        )
+                    tm_header = QPushButton(header_text, self._list_widget)
+                    tm_header.setObjectName("tomorrowHeaderBtn")
+                    tm_header.setCursor(Qt.PointingHandCursor)
+                    tm_header.clicked.connect(self._toggle_tomorrow_section)
+                    self._list_layout.addWidget(tm_header)
 
-            if completed:
-                divider = QLabel(f"已完成（{len(completed)}）", self._list_widget)
-                divider.setObjectName("completedDivider")
-                self._list_layout.addWidget(divider)
-                for item in completed:
-                    rebuilt_rows[item.id] = self._add_row(item, palette, "completed")
+                    if self._tomorrow_expanded:
+                        for item in tomorrow_items:
+                            rebuilt_rows[item.id] = self._add_row(item, palette, "tomorrow")
+
+                if completed:
+                    divider = QLabel(f"已完成（{len(completed)}）", self._list_widget)
+                    divider.setObjectName("completedDivider")
+                    self._list_layout.addWidget(divider)
+                    for item in completed:
+                        rebuilt_rows[item.id] = self._add_row(item, palette, "completed")
+        finally:
+            self._list_widget.setUpdatesEnabled(True)
+
+        if same_tab and prev_scroll > 0:
+            self._scroll.verticalScrollBar().setValue(prev_scroll)
 
         clearable = sum(1 for it in completed if not it.reminder.is_recurring())
         urgent_cnt = sum(1 for it in today_pending if it.priority == "urgent")

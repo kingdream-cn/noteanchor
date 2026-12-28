@@ -8,8 +8,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import threading
 import time
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from noteanchor import APP_ID
 from noteanchor.models import AppState, create_default_state, local_now, now_iso
@@ -43,6 +44,10 @@ class StateStorage:
         self.backup_dir = self.data_dir / "backups"
         self.skins_dir = self.data_dir / "skins"
         self._last_backup_ts: float = 0.0
+        self._io_lock = threading.Lock()
+        self._queue_lock = threading.Lock()
+        self._pending_payload: Optional[Tuple[str, bool, bool]] = None
+        self._worker_thread: Optional[threading.Thread] = None
 
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -96,6 +101,7 @@ class StateStorage:
         return candidates
 
     def load(self) -> LoadResult:
+        self.flush()
         self.ensure_dirs()
         corrupted_copy: Optional[Path] = None
 
@@ -215,13 +221,82 @@ class StateStorage:
                 except OSError:
                     pass
 
-    def save(self, state: AppState, *, create_backup: bool = True, force_backup: bool = False) -> None:
-        self.ensure_dirs()
+    def _commit_serialized(
+        self,
+        serialized: str,
+        create_backup: bool,
+        force_backup: bool,
+    ) -> None:
+        with self._io_lock:
+            self.ensure_dirs()
+            if create_backup:
+                self._maybe_create_backup(serialized, force=force_backup)
+            self._write_atomic_text(self.data_file, serialized)
+
+    def _drain_async_writes(self) -> None:
+        while True:
+            with self._queue_lock:
+                payload = self._pending_payload
+                if payload is None:
+                    self._worker_thread = None
+                    return
+                self._pending_payload = None
+            serialized, create_backup, force_backup = payload
+            try:
+                self._commit_serialized(serialized, create_backup, force_backup)
+            except OSError:
+                pass
+
+    def flush(self) -> None:
+        """Wait for any in-flight or queued background writes to finish durably."""
+        current = threading.current_thread()
+        while True:
+            with self._queue_lock:
+                worker = self._worker_thread
+            if worker is None or worker is current or not worker.is_alive():
+                break
+            worker.join()
+
+        while True:
+            with self._queue_lock:
+                payload = self._pending_payload
+                self._pending_payload = None
+            if payload is None:
+                break
+            serialized, create_backup, force_backup = payload
+            self._commit_serialized(serialized, create_backup, force_backup)
+
+    def save_async(
+        self,
+        state: AppState,
+        *,
+        create_backup: bool = True,
+        force_backup: bool = False,
+    ) -> None:
+        """Serialize on caller thread and coalesce atomic disk writes in a short-lived worker."""
         state.updated_at = now_iso()
         serialized = json.dumps(state.to_dict(), ensure_ascii=False, indent=2) + "\n"
-        if create_backup:
-            self._maybe_create_backup(serialized, force=force_backup)
-        self._write_atomic_text(self.data_file, serialized)
+        with self._queue_lock:
+            if self._pending_payload is not None:
+                _, prev_cb, prev_fb = self._pending_payload
+                create_backup = prev_cb or create_backup
+                force_backup = prev_fb or force_backup
+            self._pending_payload = (serialized, create_backup, force_backup)
+            if self._worker_thread is None or not self._worker_thread.is_alive():
+                worker = threading.Thread(
+                    target=self._drain_async_writes,
+                    name="noteanchor-storage-io",
+                    daemon=True,
+                )
+                self._worker_thread = worker
+                worker.start()
+
+    def save(self, state: AppState, *, create_backup: bool = True, force_backup: bool = False) -> None:
+        state.updated_at = now_iso()
+        serialized = json.dumps(state.to_dict(), ensure_ascii=False, indent=2) + "\n"
+        with self._queue_lock:
+            self._pending_payload = None
+        self._commit_serialized(serialized, create_backup, force_backup)
 
     def export_json(self, state: AppState, destination: Path) -> None:
         serialized = json.dumps(state.to_dict(), ensure_ascii=False, indent=2) + "\n"

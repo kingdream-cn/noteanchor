@@ -5,6 +5,18 @@
 
 ---
 
+## v0.5.7 — 2026-12-28
+- **彻底消除勾选待办卡顿**：
+  - `StateStorage` 新增 `save_async()` 与 `flush()`：主线程序列化后交由短生命周期后台线程合并执行原子 `tmp + fsync + os.replace`（队列清空即退出，零常驻线程、零空转轮询）；`load()`、`hide_to_tray()` 与退出前自动 `flush()` 确保零丢数据。
+  - 待办勾选/新增/编辑/排序/优先级/备注/删除/撤销均改为**先刷新 UI 再异步落盘**，点击响应 0ms 等磁盘。
+  - `svg_icon()` 增加上限 128 项的 `QPixmap` 缓存，避免每次刷新重复解析 XML 与光栅化图标。
+  - 主题/字号/皮肤未变化时跳过 `setStyleSheet()`、`repolish_controls()`、皮肤重绘与顶部 `TabButton` 销毁重建（原地更新 Tooltip 未完成计数）。
+  - `TodoView.render_tab()` 使用 `setUpdatesEnabled(False/True)` 合并单帧重绘，同标签刷新时保持滚动位置并跳过重复控件 `polish`。
+- **X11 贴桌面底层模式智能「点起失沉」**：
+  - `WindowLayerManager` 新增同连接原子 `raise_above_normal()` / `sink_below_normal()`（strict order: `REMOVE BELOW → _NET_ACTIVE_WINDOW(source=2) → XRaiseWindow → XFlush`），解决 GNOME Mutter X11 下窗口点击后仍被其他窗口遮挡的问题。
+  - 新增 `_DesktopRaiseClickFilter`：处于 `⚓` 贴桌面底层模式时，点击软件任意位置立即临时浮起看全（含 `35ms` 单次补抬），打开本应用菜单/浮卡/弹窗时不误沉，失焦后自动沉回桌面底；Wayland 下安全跳过不调用 X11。
+- **工程指标**：自动化测试提升至 `65/65`，`.deb` 安装包约 `101 KB`。
+
 ## v0.5.6 — 2026-12-27
 - **一体化圆角白卡格局重构**：移除外挂式「左耳」标签栏，主卡片与自定义图片皮肤裁切统一为 `14px` 对称圆角，彻底消除角落接缝与背景文字透出。
 - **内嵌水平胶囊标签条**：`TabRail` 重构为卡片内部顶部 `36px` 水平胶囊标签条（彩色圆点 + 简短标题 + 右侧圆形 `+` 按钮），保留横向指针拖拽排序与滚轮切页（`Ctrl + 滚轮` 缩放字号完整保留）。
